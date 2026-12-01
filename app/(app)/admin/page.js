@@ -312,6 +312,9 @@ export default function AdminPage() {
               <Link href="/admin/dead-email-recovery" className="btn btn-sm btn-gold" style={{ marginRight: 8 }}>
                 Dead Email Recovery
               </Link>
+              <Link href="/admin/bounce-intake" className="btn btn-sm btn-gold" style={{ marginRight: 8 }}>
+                Bounce Intake
+              </Link>
               <Link href="/admin/state-progress" className="btn btn-sm btn-gold">
                 State Progress
               </Link>
