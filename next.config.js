@@ -2,5 +2,6 @@
 const nextConfig = {
   reactStrictMode: true,
   eslint: { ignoreDuringBuilds: true },
+  experimental: { instrumentationHook: true },
 };
 module.exports = nextConfig;
