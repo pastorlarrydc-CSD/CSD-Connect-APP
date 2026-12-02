@@ -58,6 +58,7 @@ export default function CheckinPage() {
   const [batch, setBatch] = useState(40);
   const [last, setLast] = useState({}); // campaign id -> last send result
   const [confirmLive, setConfirmLive] = useState({}); // campaign id -> checkbox
+  const [requeue, setRequeue] = useState({}); // campaign id -> preview result
 
   useEffect(() => {
     if (!baseUrl && typeof window !== "undefined") setBaseUrl(window.location.origin);
@@ -136,6 +137,36 @@ export default function CheckinPage() {
         setLast((p) => ({ ...p, [id]: j }));
         if (j.sent_to) setNotice(`Sent ${j.sent} test email${j.sent === 1 ? "" : "s"} to ${j.sent_to}. Check your inbox (and spam).`);
       } else if (label) setNotice(label);
+      await loadList();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function checkCorrected(id) {
+    setError("");
+    setNotice("");
+    setBusy(`requeue-${id}`);
+    try {
+      const j = await call("requeue_corrected", { campaign_id: id, dry_run: true });
+      setRequeue((p) => ({ ...p, [id]: j }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function queueCorrected(id) {
+    setError("");
+    setNotice("");
+    setBusy(`requeue-${id}`);
+    try {
+      const j = await call("requeue_corrected", { campaign_id: id, dry_run: false });
+      setRequeue((p) => ({ ...p, [id]: null }));
+      setNotice(`Queued ${n(j.queued)} corrected ${j.queued === 1 ? "address" : "addresses"} in "${j.campaign_name}" (${j.test_mode ? "test mode" : "LIVE"}). Find it below and send from there.`);
       await loadList();
     } catch (e) {
       setError(e.message);
@@ -247,6 +278,42 @@ export default function CheckinPage() {
               )}
               <button type="button" className="btn btn-sm" disabled={!!busy} onClick={() => run(c.id, "set_status", { status: c.status === "paused" ? "sending" : "paused" }, c.status === "paused" ? "Resumed." : "Paused.")}>{c.status === "paused" ? "Resume" : "Pause"}</button>
             </div>
+            {(c.counts.bounced > 0 || c.counts.failed > 0) && (
+              <div style={{ marginTop: 10 }}>
+                <button type="button" className="btn btn-sm" disabled={!!busy} onClick={() => checkCorrected(c.id)}>
+                  {busy === `requeue-${c.id}` ? "Checking..." : "Re-send corrected addresses"}
+                </button>
+                {requeue[c.id] && (
+                  <div style={{ fontSize: 13, marginTop: 8, padding: 10, background: "#f4f5f7", borderRadius: 8 }}>
+                    <div><strong>{n(requeue[c.id].ready.length)}</strong> ready to re-send (the email on file changed since it bounced)</div>
+                    {requeue[c.id].ready.map((r) => (
+                      <div key={r.send_id} style={{ color: "#3c4658" }}>• {r.school}: {r.old_email} → <strong>{r.new_email}</strong></div>
+                    ))}
+                    {requeue[c.id].waiting.length > 0 && (
+                      <div style={{ marginTop: 6, color: "#8a6100" }}>
+                        <strong>{n(requeue[c.id].waiting.length)}</strong> still waiting for a new address:
+                        {requeue[c.id].waiting.map((r) => (
+                          <div key={r.send_id}>• {r.school}: {r.why}{r.new_email ? ` (${r.new_email})` : ""}</div>
+                        ))}
+                      </div>
+                    )}
+                    {requeue[c.id].skipped.length > 0 && (
+                      <div style={{ marginTop: 6, color: "#9b1c1c" }}>
+                        Not eligible:
+                        {requeue[c.id].skipped.map((r) => (
+                          <div key={r.send_id}>• {r.school}: {r.why}</div>
+                        ))}
+                      </div>
+                    )}
+                    {requeue[c.id].ready.length > 0 && (
+                      <button type="button" className="btn btn-sm btn-primary" style={{ marginTop: 8 }} disabled={!!busy} onClick={() => queueCorrected(c.id)}>
+                        Queue these {n(requeue[c.id].ready.length)} in a corrections campaign
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {l && (
               <div style={{ fontSize: 13, marginTop: 8, color: l.stopped || l.failed ? "#9b1c1c" : "#1e7145" }}>
                 Last run ({l.mode}): sent {n(l.sent)}, failed {n(l.failed)}, skipped at the last check {n(l.skipped)}, still queued {n(l.remaining)}.
