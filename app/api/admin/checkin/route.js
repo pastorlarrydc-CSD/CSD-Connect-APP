@@ -12,6 +12,8 @@
 //   { action: "send",    campaign_id, limit }                       -> next batch (test mode: 3 to YOU)
 //   { action: "set_test_mode", campaign_id, test_mode, confirm }    -> turn real sending on/off
 //   { action: "set_status", campaign_id, status }                   -> pause / resume / finish
+//   { action: "requeue_corrected", campaign_id, dry_run }           -> bounced schools whose email was
+//        fixed since: dry_run lists them; otherwise they are queued in a small "corrections" campaign
 //
 // Reviewer-only (verifier / sysadmin). Never changes a school record. A new campaign starts in
 // test mode: "send" then only emails the signed-in reviewer, and leaves every row queued.
@@ -268,6 +270,108 @@ export async function POST(req) {
       const { error } = await admin.from("checkin_campaigns").update({ status }).eq("id", campaignId);
       if (error) throw error;
       return NextResponse.json({ ok: true });
+    }
+
+    if (action === "requeue_corrected") {
+      const { data: bounced, error: bErr } = await admin
+        .from("checkin_sends")
+        .select("id,school_id,to_email,to_field,status")
+        .eq("campaign_id", campaignId)
+        .in("status", ["bounced", "failed"])
+        .order("id", { ascending: true });
+      if (bErr) throw bErr;
+      const ids = [...new Set((bounced || []).map((b) => b.school_id))];
+      const schools = new Map();
+      for (const part of chunk(ids, IN_CHUNK)) {
+        const { data, error } = await admin.from("schools").select(SCHOOL_COLS).in("id", part);
+        if (error) throw error;
+        for (const s of data || []) schools.set(s.id, s);
+      }
+      const bouncedAddrs = new Set();
+      for (const part of chunk(ids, IN_CHUNK)) {
+        const { data, error } = await admin.from("email_bounce_events").select("bounced_email,bounce_type").in("school_id", part);
+        if (error) throw error;
+        for (const e of data || []) if (e.bounce_type !== "soft") bouncedAddrs.add(normEmail(e.bounced_email));
+      }
+
+      const corrected = [];
+      const waiting = [];
+      const skipped = [];
+      const seen = new Set();
+      for (const b of bounced || []) {
+        const sc = schools.get(b.school_id);
+        if (!sc) continue;
+        const now = normEmail(b.to_field === "ad_email" ? sc.ad_email : sc.hc_email);
+        const label = { send_id: b.id, school_id: sc.id, school: sc.name, city: sc.city, old_email: b.to_email, new_email: now };
+        if (sc.is_closed) { skipped.push({ ...label, why: "School is closed" }); continue; }
+        if (!now || !validEmail(now)) { waiting.push({ ...label, why: "No valid email on file now" }); continue; }
+        if (now === normEmail(b.to_email)) { waiting.push({ ...label, why: "Email not changed yet" }); continue; }
+        if (bouncedAddrs.has(now)) { skipped.push({ ...label, why: "That address bounced before" }); continue; }
+        const { data: un } = await admin.from("email_unsubscribes").select("email").eq("email", now).maybeSingle();
+        if (un) { skipped.push({ ...label, why: "Asked not to be emailed" }); continue; }
+        if (seen.has(`${sc.id}|${now}`)) continue;
+        seen.add(`${sc.id}|${now}`);
+        corrected.push({ ...label, field: b.to_field, school_row: sc });
+      }
+
+      const out = (list) => list.map(({ school_row, ...rest }) => rest);
+      if (body.dry_run !== false || corrected.length === 0) {
+        return NextResponse.json({ dry_run: true, ready: out(corrected), waiting: out(waiting), skipped: out(skipped) });
+      }
+
+      // A small follow-up campaign with the same settings, reused while it still has work in it.
+      const childName = `${campaign.name} -- corrections`;
+      let { data: child } = await admin
+        .from("checkin_campaigns")
+        .select("*")
+        .eq("name", childName)
+        .neq("status", "done")
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!child) {
+        const { data: made, error: mErr } = await admin
+          .from("checkin_campaigns")
+          .insert({
+            name: childName,
+            state_filter: campaign.state_filter,
+            subject: campaign.subject,
+            intro: campaign.intro,
+            from_email: campaign.from_email,
+            reply_to: campaign.reply_to,
+            footer_address: campaign.footer_address,
+            base_url: campaign.base_url,
+            test_mode: campaign.test_mode,
+            status: "draft",
+            created_by: auth.user.id,
+          })
+          .select("*")
+          .single();
+        if (mErr) throw mErr;
+        child = made;
+      }
+      const { data: existing } = await admin
+        .from("checkin_sends")
+        .select("school_id,to_email")
+        .eq("campaign_id", child.id)
+        .neq("status", "skipped");
+      const have = new Set((existing || []).map((e) => `${e.school_id}|${normEmail(e.to_email)}`));
+      const rows = corrected
+        .filter((c) => !have.has(`${c.school_id}|${c.new_email}`))
+        .map((c) => ({
+          campaign_id: child.id,
+          school_id: c.school_id,
+          token: makeToken(),
+          to_email: c.new_email,
+          to_field: c.field,
+          snapshot: snapshotOf(c.school_row),
+          status: "queued",
+        }));
+      if (rows.length) {
+        const { error } = await admin.from("checkin_sends").insert(rows);
+        if (error) throw error;
+      }
+      return NextResponse.json({ dry_run: false, queued: rows.length, campaign_id: child.id, campaign_name: child.name, test_mode: child.test_mode, ready: out(corrected), waiting: out(waiting), skipped: out(skipped) });
     }
 
     if (action === "set_test_mode") {
