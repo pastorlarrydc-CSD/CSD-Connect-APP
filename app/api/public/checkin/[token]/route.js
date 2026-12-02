@@ -6,13 +6,14 @@
 // school record -- it lands in checkin_responses for a reviewer to Apply or Dismiss.
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
-import { validEmail } from "@/lib/checkin";
+import { validEmail, SHEET_YEARS } from "@/lib/checkin";
 
 const MAX = 200;
 const MAX_NOTE = 800;
 const MAX_RESPONSES_PER_SEND = 5;
 const MIN_FILL_TIME_MS = 2500;
-const KINDS = ["confirm", "update", "left"];
+const KINDS = ["confirm", "update", "left", "sheets"];
+const MAX_LINK = 500;
 
 const s = (v, n = MAX) => (typeof v === "string" ? v.trim().slice(0, n) : "");
 
@@ -36,6 +37,7 @@ export async function GET(_req, { params }) {
       to_field: send.to_field,
       responded: Boolean(send.responded_at),
       response_kind: send.response_kind || null,
+      sheet_years: SHEET_YEARS,
     });
   } catch {
     return NextResponse.json({ error: "Something went wrong." }, { status: 500 });
@@ -54,7 +56,7 @@ export async function POST(req, { params }) {
 
     const kind = String(body.kind || "");
     if (!KINDS.includes(kind)) return NextResponse.json({ error: "Pick one of the options." }, { status: 400 });
-    if (kind !== "confirm") {
+    if (kind === "update" || kind === "left") {
       const t = Number(body.t);
       if (Number.isFinite(t) && Date.now() - t < MIN_FILL_TIME_MS) {
         return NextResponse.json({ error: "That was quick -- please take a moment and try again." }, { status: 429 });
@@ -77,6 +79,18 @@ export async function POST(req, { params }) {
       if (!validEmail(v)) return NextResponse.json({ error: "One of the email addresses doesn't look right." }, { status: 400 });
       proposed[f] = v.toLowerCase();
     }
+    if (kind === "sheets") {
+      for (const y of SHEET_YEARS) {
+        const v = s(p[`sheet_${y}`], MAX_LINK);
+        if (!v) continue;
+        if (!/^https?:\/\/[^\s]+$/i.test(v)) return NextResponse.json({ error: `The ${y} link needs to start with http:// or https://` }, { status: 400 });
+        proposed[`sheet_${y}`] = v;
+      }
+      if (p.will_email === true) proposed.will_email = true;
+      if (Object.keys(proposed).length === 0 && !s(body.note, MAX_NOTE)) {
+        return NextResponse.json({ error: "Add a link, or tell us you'll email it." }, { status: 400 });
+      }
+    }
     if (kind === "update" && Object.keys(proposed).length === 0 && !s(body.note, MAX_NOTE)) {
       return NextResponse.json({ error: "Tell us what to change." }, { status: 400 });
     }
@@ -91,7 +105,9 @@ export async function POST(req, { params }) {
       status: "pending",
     });
     if (error) throw error;
-    await admin.from("checkin_sends").update({ response_kind: kind, responded_at: new Date().toISOString() }).eq("id", send.id);
+    if (kind !== "sheets") {
+      await admin.from("checkin_sends").update({ response_kind: kind, responded_at: new Date().toISOString() }).eq("id", send.id);
+    }
     return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json({ error: "Something went wrong. Please try again." }, { status: 500 });
