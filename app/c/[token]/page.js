@@ -153,7 +153,7 @@ export default function CheckinPage() {
               <p style={{ fontSize: 14, color: "#444", margin: "0 0 8px" }}>
                 {doneKind === "left"
                   ? `Please forward the email to the new head coach so they can send us their ${yearsText} prospect lists. If you still have lists yourself, you can add them here.`
-                  : `If you keep a prospect list for the ${yearsText} classes, we'd love a copy. Small college programs use these lists to find players they would otherwise miss. Paste a link for each class you have (a Google Sheet or Drive file, Hudl, MaxPreps, anything that opens in a browser).`}
+                  : `If you keep a prospect list for the ${yearsText} classes, we'd love a copy. Small college programs use these lists to find players they would otherwise miss. Paste a link for each class you have (a Google Sheet, a Drive file, or anything else that opens in a browser).`}
               </p>
               {years.map((y) => (
                 <div key={y}>
