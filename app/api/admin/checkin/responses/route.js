@@ -117,6 +117,8 @@ export async function POST(req) {
         if (error) throw error;
         logs.push({ school_id: school.id, field_name: "needs_review_note", old_value: school.needs_review_note ?? null, new_value: note, source: SOURCE, changed_by: auth.user.id });
         changed = ["needs_review"];
+      } else if (r.kind === "sheets") {
+        // Nothing on the school record changes: this just marks the coach's sheet links as handled.
       } else {
         // The coach confirmed what we sent. Record it; the school's fields are already what they said.
         logs.push({ school_id: school.id, field_name: "coach_checkin_confirmed", old_value: null, new_value: now.slice(0, 10), source: SOURCE, changed_by: auth.user.id });
