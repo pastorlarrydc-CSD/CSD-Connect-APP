@@ -80,15 +80,16 @@ export async function POST(req, { params }) {
       proposed[f] = v.toLowerCase();
     }
     if (kind === "sheets") {
-      for (const y of SHEET_YEARS) {
-        const v = s(p[`sheet_${y}`], MAX_LINK);
-        if (!v) continue;
-        if (!/^https?:\/\/[^\s]+$/i.test(v)) return NextResponse.json({ error: `The ${y} link needs to start with http:// or https://` }, { status: 400 });
-        proposed[`sheet_${y}`] = v;
+      let v = s(p.sheet_link, MAX_LINK);
+      if (v) {
+        // Be forgiving: a coach may paste "docs.google.com/..." without the https://
+        if (!/^https?:\/\//i.test(v) && /^[^\s]+\.[^\s]+$/.test(v)) v = `https://${v}`;
+        if (!/^https?:\/\/[^\s]+$/i.test(v)) return NextResponse.json({ error: "That doesn't look like a link. Paste the full web address, or choose \"I'll email it instead\"." }, { status: 400 });
+        proposed.sheet_link = v;
       }
       if (p.will_email === true) proposed.will_email = true;
       if (Object.keys(proposed).length === 0 && !s(body.note, MAX_NOTE)) {
-        return NextResponse.json({ error: "Add a link, or tell us you'll email it." }, { status: 400 });
+        return NextResponse.json({ error: "Paste a link, or choose \"I'll email it instead\"." }, { status: 400 });
       }
     }
     if (kind === "update" && Object.keys(proposed).length === 0 && !s(body.note, MAX_NOTE)) {
