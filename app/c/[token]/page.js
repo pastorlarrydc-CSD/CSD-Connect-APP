@@ -42,12 +42,10 @@ export default function CheckinPage() {
   const [err, setErr] = useState("");
   const [doneKind, setDoneKind] = useState("");
   const [years, setYears] = useState([]);
-  const [links, setLinks] = useState({});
-  const [willEmail, setWillEmail] = useState(false);
-  const [sheetNote, setSheetNote] = useState("");
+  const [link, setLink] = useState("");
   const [sheetBusy, setSheetBusy] = useState(false);
   const [sheetErr, setSheetErr] = useState("");
-  const [sheetState, setSheetState] = useState("form"); // form | sent | skipped
+  const [sheetState, setSheetState] = useState("form"); // form | sent | emailing | skipped
   const shownAt = useRef(Date.now());
 
   useEffect(() => {
@@ -105,21 +103,25 @@ export default function CheckinPage() {
     }
   }
 
-  async function sendSheets() {
-    setSheetBusy(true);
+  async function sendSheets(emailInstead) {
     setSheetErr("");
+    const proposed = {};
+    if (emailInstead) proposed.will_email = true;
+    else if (link.trim()) proposed.sheet_link = link.trim();
+    else {
+      setSheetErr("Paste a link above, or choose \"I'll email it instead\".");
+      return;
+    }
+    setSheetBusy(true);
     try {
-      const proposed = {};
-      for (const y of years) if ((links[y] || "").trim()) proposed[`sheet_${y}`] = links[y].trim();
-      if (willEmail) proposed.will_email = true;
       const res = await fetch(`/api/public/checkin/${token}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: "sheets", proposed, note: sheetNote, submitter_name: name, website }),
+        body: JSON.stringify({ kind: "sheets", proposed, note: "", submitter_name: name, website }),
       });
       const j = await res.json();
       if (!res.ok) throw new Error(j.error || "Something went wrong.");
-      setSheetState("sent");
+      setSheetState(emailInstead ? "emailing" : "sent");
     } catch (e) {
       setSheetErr(e.message);
     } finally {
@@ -152,26 +154,19 @@ export default function CheckinPage() {
               <h2 style={{ fontSize: 18, margin: "0 0 6px" }}>One more thing{doneKind === "left" ? " -- for the new head coach" : ""}</h2>
               <p style={{ fontSize: 14, color: "#444", margin: "0 0 8px" }}>
                 {doneKind === "left"
-                  ? `Please forward the email to the new head coach so they can send us their ${yearsText} prospect lists. If you still have lists yourself, you can add them here.`
-                  : `If you keep a prospect list for the ${yearsText} classes, we'd love a copy. Small college programs use these lists to find players they would otherwise miss. Paste a link for each class you have (a Google Sheet, a Drive file, or anything else that opens in a browser).`}
+                  ? `Please forward our email to the new head coach so they can send us their prospect list. If you still have your list, you can send it here.`
+                  : `Do you keep a prospect list for the ${yearsText} classes? Small college programs use these lists to find players they would otherwise miss. One list with all the classes is perfect.`}
               </p>
-              {years.map((y) => (
-                <div key={y}>
-                  <label style={css.label}>Class of {y} (optional)</label>
-                  <input style={css.input} value={links[y] || ""} onChange={(e) => setLinks({ ...links, [y]: e.target.value })} placeholder="https://" inputMode="url" />
-                </div>
-              ))}
-              <label style={{ ...css.label, display: "flex", alignItems: "center", gap: 8, marginTop: 14 }}>
-                <input type="checkbox" checked={willEmail} onChange={(e) => setWillEmail(e.target.checked)} /> I'll email my lists instead (just reply to the email we sent, with the file attached)
-              </label>
-              <label style={css.label}>Anything we should know (optional)</label>
-              <textarea style={{ ...css.input, minHeight: 60 }} value={sheetNote} onChange={(e) => setSheetNote(e.target.value)} maxLength={800} />
+              <label style={css.label}>Link to your list (Google Sheet, Drive file, or any link that opens in a browser)</label>
+              <input style={css.input} value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" inputMode="url" />
               {sheetErr && <div style={css.err}>{sheetErr}</div>}
-              <button type="button" disabled={sheetBusy} style={css.btn} onClick={sendSheets}>{sheetBusy ? "Sending..." : "Send"}</button>
+              <button type="button" disabled={sheetBusy} style={css.btn} onClick={() => sendSheets(false)}>{sheetBusy ? "Sending..." : "Send my list"}</button>
+              <button type="button" disabled={sheetBusy} style={{ ...css.btn, ...css.btnGhost }} onClick={() => sendSheets(true)}>I'll email it instead</button>
               <button type="button" disabled={sheetBusy} style={{ ...css.btn, ...css.btnGhost }} onClick={() => setSheetState("skipped")}>Not right now</button>
             </div>
           )}
-          {sheetState === "sent" && <p style={{ ...css.sub, borderTop: "1px solid #eceef2", paddingTop: 16 }}>Thanks, we received your {years.length > 0 ? "list information" : "reply"}. If you have more, reply to our email any time.</p>}
+          {sheetState === "sent" && <p style={{ ...css.sub, borderTop: "1px solid #eceef2", paddingTop: 16 }}>Thank you, we received your list. If you have anything else, just reply to our email.</p>}
+          {sheetState === "emailing" && <p style={{ ...css.sub, borderTop: "1px solid #eceef2", paddingTop: 16 }}>Thank you. Just reply to the email we sent you and attach your list.</p>}
           {sheetState === "skipped" && <p style={{ ...css.sub, borderTop: "1px solid #eceef2", paddingTop: 16 }}>No problem. You can always reply to our email with a list attached.</p>}
         </div>
       </div>
