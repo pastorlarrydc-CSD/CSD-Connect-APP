@@ -106,7 +106,8 @@ export async function POST(req, { params }) {
       status: "pending",
     });
     if (error) throw error;
-    if (kind !== "sheets") {
+    // A list sent without any other answer still counts as a reply; it never overwrites an earlier answer.
+    if (kind !== "sheets" || !send.response_kind) {
       await admin.from("checkin_sends").update({ response_kind: kind, responded_at: new Date().toISOString() }).eq("id", send.id);
     }
     return NextResponse.json({ ok: true });
