@@ -162,7 +162,6 @@ export default function CheckinPage() {
               {sheetErr && <div style={css.err}>{sheetErr}</div>}
               <button type="button" disabled={sheetBusy} style={css.btn} onClick={() => sendSheets(false)}>{sheetBusy ? "Sending..." : "Send my list"}</button>
               <button type="button" disabled={sheetBusy} style={{ ...css.btn, ...css.btnGhost }} onClick={() => sendSheets(true)}>I'll email it instead</button>
-              <button type="button" disabled={sheetBusy} style={{ ...css.btn, ...css.btnGhost }} onClick={() => setSheetState("skipped")}>Not right now</button>
             </div>
           )}
           {sheetState === "sent" && <p style={{ ...css.sub, borderTop: "1px solid #eceef2", paddingTop: 16 }}>Thank you, we received your list. If you have anything else, just reply to our email.</p>}
