@@ -1,0 +1,475 @@
+"use client";
+
+// Bounce Desk -- every email address that bounced, in one place, with a way to fix it.
+//
+//   * The list comes from what Resend reports (the webhook records each bounce; "Sync from Resend"
+//     asks Resend for anything the webhook missed) plus the bounces logged by Bounce Intake.
+//   * Each bounce shows WHY it bounced in plain English, and a "Fix" panel with ranked replacement
+//     addresses, a mail-server check, ready-made searches, and an edit form.
+//   * A fixed address moves along: Open -> Fixed -> Queued -> Re-sent. Queueing sends nothing; real
+//     sending still happens from Check-in Emails, in small batches.
+//
+// Data goes through /api/admin/bounce-desk (reviewer-only).
+import { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { useAuth } from "@/lib/auth-context";
+
+const n = (x) => Number(x || 0).toLocaleString("en-US");
+const STAGES = [
+  { key: "open", label: "Open", color: "#b3261e", hint: "Still has the address that bounced" },
+  { key: "fixed", label: "Fixed", color: "#b8860b", hint: "New address saved, not emailed yet" },
+  { key: "queued", label: "Queued", color: "#1c5fb3", hint: "Waiting in a campaign to be sent" },
+  { key: "resent", label: "Re-sent", color: "#1e7145", hint: "A new email went to the corrected address" },
+];
+const CONF = { high: ["#1e7145", "#e6f0ea"], medium: ["#8a6a12", "#fdf0d5"], low: ["#697386", "#eef0f3"] };
+const HOW = [
+  ["found", "Found it on a school page"],
+  ["confirmed", "Confirmed by phone or by the coach"],
+  ["guess", "Pattern guess (not confirmed)"],
+  ["other", "Typed in by hand"],
+];
+
+function when(s) {
+  if (!s) return "";
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+function csvCell(v) {
+  const s = String(v == null ? "" : v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export default function BounceDeskPage() {
+  const supabase = getSupabaseBrowserClient();
+  const { profile } = useAuth();
+  const canReview = profile?.role === "verifier" || profile?.role === "sysadmin";
+
+  const [data, setData] = useState(null);
+  const [q, setQ] = useState("");
+  const [qLive, setQLive] = useState("");
+  const [state, setState] = useState("");
+  const [stage, setStage] = useState("open");
+  const [source, setSource] = useState("checkin");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState("");
+  const [openKey, setOpenKey] = useState("");
+
+  const authedFetch = useCallback(
+    async (url, init = {}) => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      return fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: `Bearer ${session?.access_token}`, "Content-Type": "application/json" } });
+    },
+    [supabase]
+  );
+
+  const post = useCallback(
+    async (action, extra = {}) => {
+      const res = await authedFetch("/api/admin/bounce-desk", { method: "POST", body: JSON.stringify({ action, ...extra }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Something went wrong.");
+      return j;
+    },
+    [authedFetch]
+  );
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const qs = new URLSearchParams({ source, stage, state, q: qLive });
+      const res = await authedFetch(`/api/admin/bounce-desk?${qs.toString()}`);
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Could not load the list.");
+      setData(j);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [authedFetch, source, stage, state, qLive]);
+
+  useEffect(() => {
+    if (canReview) load();
+  }, [canReview, load]);
+  useEffect(() => {
+    const t = setTimeout(() => setQLive(q.trim()), 350);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  async function syncResend() {
+    setBusy("sync");
+    setError("");
+    setNotice("");
+    try {
+      const j = await post("sync_resend");
+      const parts = Object.entries(j.stats || {}).map(([k, v]) => `${n(v)} ${k}`);
+      setNotice(
+        j.note ||
+          `Checked ${n(j.checked)} emails in Resend (${n(j.matched)} are check-in emails: ${parts.join(", ") || "none"}). ${
+            j.found.length ? `Found ${n(j.found.length)} bounce${j.found.length === 1 ? "" : "s"} the webhook had missed.` : "No missed bounces."
+          }`
+      );
+      await load();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function queueFixed(campaignId) {
+    setBusy(`queue-${campaignId}`);
+    setError("");
+    setNotice("");
+    try {
+      const res = await authedFetch("/api/admin/checkin", { method: "POST", body: JSON.stringify({ action: "requeue_corrected", campaign_id: campaignId, dry_run: false }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Could not queue them.");
+      setNotice(`Queued ${n(j.queued)} corrected ${j.queued === 1 ? "address" : "addresses"} in "${j.campaign_name}" (${j.test_mode ? "test mode" : "LIVE"}). Nothing was sent. Go to Check-in Emails to send them in a small batch.`);
+      await load();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function exportCsv() {
+    const rows = (data?.rows || []).filter((r) => r.stage === "open");
+    const head = ["School", "City", "State", "Coach", "Bounced address", "Why", "Coach cell", "School office", "AD", "AD email", "Athletics site"];
+    const lines = [head.join(",")].concat(
+      rows.map((r) => [r.school, r.city, r.state, r.coach, r.bounced_email, r.reason.headline, r.hc_cell, r.hc_office, r.ad_name, r.ad_email, r.athletics_url].map(csvCell).join(","))
+    );
+    const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `open-bounces-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  const totals = data?.counts || { open: 0, fixed: 0, queued: 0, resent: 0, total: 0 };
+  const done = totals.fixed + totals.queued + totals.resent;
+  const pct = totals.total ? Math.round((done / totals.total) * 100) : 0;
+
+  if (!canReview) return <div className="view"><p>Only verification staff or a system admin can use the Bounce Desk.</p></div>;
+
+  return (
+    <div className="view">
+      <Link href="/admin" style={{ fontSize: 13 }}>← Back to Admin</Link>
+      <div className="view-header">
+        <div>
+          <h1>Bounce Desk</h1>
+          <p>Every address that bounced, why it bounced, and the quickest way to find the right one. Nothing is emailed from this page.</p>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button type="button" className="btn btn-sm btn-gold" disabled={!!busy} onClick={syncResend}>{busy === "sync" ? "Asking Resend..." : "Sync from Resend"}</button>
+          <button type="button" className="btn btn-sm" onClick={exportCsv} disabled={!data}>Export open list (CSV)</button>
+          <Link href="/admin/checkin" className="btn btn-sm">Check-in Emails</Link>
+          <Link href="/admin/bounce-intake" className="btn btn-sm">Bounce Intake</Link>
+        </div>
+      </div>
+
+      {error && <div className="notice danger" style={{ marginBottom: 12 }}>{error}</div>}
+      {notice && <div className="notice info" style={{ marginBottom: 12 }}>{notice}</div>}
+
+      <div className="grid grid-4" style={{ marginBottom: 12 }}>
+        {STAGES.map((s) => (
+          <button
+            key={s.key}
+            type="button"
+            className="card stat-card"
+            onClick={() => setStage(stage === s.key ? "all" : s.key)}
+            style={{ textAlign: "left", borderTop: `4px solid ${s.color}`, outline: stage === s.key ? `2px solid ${s.color}` : "none", cursor: "pointer" }}
+          >
+            <span className="label">{s.label}</span>
+            <span className="num" style={{ color: s.color }}>{n(totals[s.key])}</span>
+            <span className="sub">{s.hint}</span>
+          </button>
+        ))}
+      </div>
+      <div style={{ marginBottom: 14 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#697386", marginBottom: 3 }}>
+          <span>{pct}% of these bounces have a new address</span>
+          <span>{n(done)} of {n(totals.total)}</span>
+        </div>
+        <div style={{ height: 8, background: "#eef0f3", borderRadius: 6, overflow: "hidden" }}>
+          <div style={{ width: `${pct}%`, height: "100%", background: "#1e7145" }} />
+        </div>
+      </div>
+
+      {(data?.ready_campaigns || []).map((c) => (
+        <div key={c.campaign_id} className="notice" style={{ marginBottom: 12, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <span><strong>{n(c.n)}</strong> corrected {c.n === 1 ? "address is" : "addresses are"} ready to put back in line for the check-in email.</span>
+          <button type="button" className="btn btn-sm btn-primary" disabled={!!busy} onClick={() => queueFixed(c.campaign_id)}>{busy === `queue-${c.campaign_id}` ? "Queuing..." : "Queue them (sends nothing)"}</button>
+        </div>
+      ))}
+
+      {(data?.domains || []).length > 0 && (
+        <div className="card" style={{ padding: 12, marginBottom: 12 }}>
+          <div style={{ fontSize: 13, marginBottom: 6 }}><strong>Same-district clusters.</strong> Several dead addresses on one domain usually means the district changed how it builds addresses, or moved to a new domain. Fix the pattern once and the rest follow.</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {data.domains.map((d) => (
+              <button key={d.domain} type="button" className="btn btn-sm" onClick={() => { setQ(d.domain); setStage("open"); }}>
+                {d.domain} <strong>{d.count}</strong>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="filters">
+        <div className="field" style={{ flex: "1 1 220px" }}>
+          <label>Search</label>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="School, coach, city, address, or domain" style={{ width: "100%" }} />
+        </div>
+        <div className="field">
+          <label>State</label>
+          <select value={state} onChange={(e) => setState(e.target.value)}>
+            <option value="">All</option>
+            {(data?.states || []).map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label>Stage</label>
+          <select value={stage} onChange={(e) => setStage(e.target.value)}>
+            <option value="all">All</option>
+            {STAGES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label>Where it bounced</label>
+          <select value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="checkin">Check-in emails (Resend)</option>
+            <option value="all">Everything</option>
+            {(data?.sources || []).filter((s) => s.name !== "Coach check-in").map((s) => <option key={s.name} value={s.name}>{s.name} ({n(s.n)})</option>)}
+          </select>
+        </div>
+      </div>
+
+      {loading && !data && <p>Loading...</p>}
+      {data && data.matched === 0 && <div className="empty-state">Nothing matches. {stage === "open" ? "No open bounces here." : ""}</div>}
+      {data && data.matched > data.shown && <div className="notice" style={{ marginBottom: 10 }}>Showing the first {n(data.shown)} of {n(data.matched)}. Narrow it with the search or a state.</div>}
+
+      {(data?.rows || []).map((r) => (
+        <Row
+          key={r.key}
+          row={r}
+          open={openKey === r.key}
+          onToggle={() => setOpenKey(openKey === r.key ? "" : r.key)}
+          post={post}
+          authedFetch={authedFetch}
+          onSaved={async (msg) => { setNotice(msg); setOpenKey(""); await load(); }}
+          onError={setError}
+        />
+      ))}
+    </div>
+  );
+}
+
+function Chip({ text, fg, bg }) {
+  return <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, color: fg, background: bg, whiteSpace: "nowrap" }}>{text}</span>;
+}
+
+function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
+  const stg = STAGES.find((s) => s.key === r.stage) || STAGES[0];
+  const [info, setInfo] = useState(null);
+  const [loadingInfo, setLoadingInfo] = useState(false);
+  const [form, setForm] = useState(null);
+  const [how, setHow] = useState("found");
+  const [saving, setSaving] = useState(false);
+  const [site, setSite] = useState(null);
+  const [siteBusy, setSiteBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open || info || loadingInfo) return;
+    setLoadingInfo(true);
+    post("candidates", { school_id: r.school_id, field: r.field, bounced: r.bounced_email, reason: r.raw_reason || (r.source === "Coach check-in" ? "" : "hard bounce") })
+      .then((j) => {
+        setInfo(j);
+        setForm({
+          hc_first_name: j.school.hc_first_name, hc_last_name: j.school.hc_last_name, hc_cell: j.school.hc_cell, hc_office: j.school.hc_office,
+          ad_name: j.school.ad_name, ad_email: r.field === "ad_email" ? "" : j.school.ad_email,
+          email: r.stage === "open" ? "" : r.current_email,
+        });
+      })
+      .catch((e) => onError(e.message))
+      .finally(() => setLoadingInfo(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const use = (email, source) => {
+    set("email", email);
+    if (source === "district-pattern" || source === "pattern-longshot") setHow("guess");
+    else if (source === "site") setHow("found");
+    else setHow("other");
+  };
+
+  async function findOnSite() {
+    setSiteBusy(true);
+    try {
+      const res = await authedFetch("/api/admin/needs-review/find-email", { method: "POST", body: JSON.stringify({ school_id: r.school_id }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Could not read the school's pages.");
+      setSite(j);
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setSiteBusy(false);
+    }
+  }
+
+  async function save() {
+    if (!form) return;
+    const fields = { hc_first_name: form.hc_first_name, hc_last_name: form.hc_last_name, hc_cell: form.hc_cell, hc_office: form.hc_office, ad_name: form.ad_name };
+    fields[r.field] = form.email;
+    if (r.field !== "ad_email") fields.ad_email = form.ad_email;
+    if (!clean(form.email)) return onError("Type or pick the new email address first, or use \"No working address\".");
+    setSaving(true);
+    try {
+      const j = await post("save", { school_id: r.school_id, field: r.field, bounced: r.bounced_email, how, fields });
+      const shared = j.shared_email?.length ? ` Heads-up: that address is also on ${j.shared_email.map((s) => `${s.name} (${s.city}, ${s.state})`).join("; ")}.` : "";
+      await onSaved(`Saved ${r.school}. ${j.lifted_flag ? "Its Needs Review flag was lifted, so it can be re-sent. " : ""}Changed: ${j.changed.join(", ")}.${shared}`);
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeIt() {
+    if (!window.confirm(`Take ${r.bounced_email} off ${r.school}? The school will be flagged Needs Review so someone finds a working address.`)) return;
+    setSaving(true);
+    try {
+      await post("remove", { school_id: r.school_id, field: r.field, bounced: r.bounced_email });
+      await onSaved(`Removed the dead address from ${r.school} and flagged it Needs Review.`);
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const inp = { width: "100%", boxSizing: "border-box", border: "1px solid #dde1e7", borderRadius: 7, padding: "7px 9px" };
+  return (
+    <div className="card" style={{ padding: 0, marginBottom: 8, borderLeft: `4px solid ${stg.color}` }}>
+      <div onClick={onToggle} style={{ padding: "10px 14px", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", cursor: "pointer" }}>
+        <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+          <div style={{ fontWeight: 700 }}>{r.school} <span style={{ fontWeight: 500, color: "#697386" }}>· {r.city ? `${r.city}, ` : ""}{r.state}</span></div>
+          <div style={{ fontSize: 12.5, color: "#3c4658" }}>
+            {r.field === "ad_email" ? `AD ${r.ad_name || ""}` : r.coach || "No coach name"} ·{" "}
+            <span style={{ textDecoration: "line-through", color: "#93261e" }}>{r.bounced_email}</span>
+            {r.stage !== "open" && <> → <strong>{r.current_email}</strong></>}
+          </div>
+        </div>
+        <Chip text={r.reason.headline} fg="#3c4658" bg="#eef0f3" />
+        <Chip text={stg.label} fg="#fff" bg={stg.color} />
+        <span style={{ fontSize: 12, color: "#697386", minWidth: 44 }}>{when(r.when)}</span>
+        <span style={{ fontSize: 12, color: "#1c4f8f", fontWeight: 700 }}>{open ? "Close" : r.stage === "open" ? "Fix" : "Edit"}</span>
+      </div>
+
+      {open && (
+        <div style={{ borderTop: "1px solid #eef0f3", padding: 14, background: "#fbfbfd" }}>
+          {loadingInfo && <p style={{ margin: 0 }}>Checking the mail server and looking for replacements...</p>}
+          {info && form && (
+            <div style={{ display: "grid", gap: 14 }}>
+              <div style={{ fontSize: 13 }}>
+                <div><strong>{r.reason.headline}.</strong> {info.reason_meaning}</div>
+                {info.reason_todo && <div style={{ color: "#3c4658" }}>{info.reason_todo}</div>}
+                {r.is_closed && <div style={{ color: "#93261e" }}>This school is marked closed.</div>}
+                <div style={{ marginTop: 4, color: info.bounced_domain_has_mail_server === false ? "#93261e" : "#697386" }}>
+                  {info.bounced_domain_has_mail_server === false
+                    ? `${r.domain} has no mail server. The domain is mistyped, retired, or the school moved to a new one.`
+                    : info.bounced_domain_has_mail_server === true
+                    ? `${r.domain} does take mail, so the mailbox itself is the problem.`
+                    : `Could not check ${r.domain}.`}
+                  {info.diagnosis.map((d) => ` ${d}`)}
+                </div>
+                {info.insight && <div style={{ marginTop: 4, color: "#1c4f8f" }}>{info.insight}</div>}
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Best guesses {info.domain_staff_count > 0 && <span style={{ fontWeight: 500, color: "#697386" }}>(learned from {n(info.domain_staff_count)} other staff on {r.domain})</span>}</div>
+                {info.candidates.length === 0 && <div className="empty-state">No good guess. Use the searches below.</div>}
+                {info.candidates.map((c) => (
+                  <div key={c.email} style={{ display: "flex", gap: 8, alignItems: "center", padding: "5px 0", borderBottom: "1px solid #eef0f3", flexWrap: "wrap" }}>
+                    <Chip text={c.confidence} fg={CONF[c.confidence][0]} bg={CONF[c.confidence][1]} />
+                    <strong style={{ fontSize: 13 }}>{c.email}</strong>
+                    <span style={{ fontSize: 12, color: "#697386", flex: "1 1 240px" }}>{c.why}</span>
+                    <button type="button" className="btn btn-sm" onClick={() => use(c.email, c.source)}>Use this</button>
+                  </div>
+                ))}
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Look it up</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  {info.links.map((l) => (
+                    <a key={l.label} className="btn btn-sm" href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a>
+                  ))}
+                  {r.field === "hc_email" && (
+                    <button type="button" className="btn btn-sm btn-primary" onClick={findOnSite} disabled={siteBusy}>{siteBusy ? "Reading the school's pages..." : "Read the school's staff pages for me"}</button>
+                  )}
+                </div>
+                {site && (
+                  <div style={{ marginTop: 8, fontSize: 13 }}>
+                    {site.candidates?.length ? (
+                      site.candidates.map((c) => (
+                        <div key={c.email} style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 0", flexWrap: "wrap" }}>
+                          <strong>{c.email}</strong>
+                          <span style={{ fontSize: 12, color: "#697386", flex: "1 1 240px" }}>{c.strength === "strong" ? "Printed next to the coach's name" : "Found on a page"}{c.line ? `: "${String(c.line).slice(0, 110)}"` : ""}</span>
+                          <button type="button" className="btn btn-sm" onClick={() => use(c.email, "site")}>Use this</button>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="empty-state">Nothing printed next to {site.coach || "the coach"}'s name on the pages checked. {site.pattern_hint?.note || ""}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Correct the record</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 8 }}>
+                  <label style={{ fontSize: 12 }}>Coach first name<input style={inp} value={form.hc_first_name} onChange={(e) => set("hc_first_name", e.target.value)} /></label>
+                  <label style={{ fontSize: 12 }}>Coach last name<input style={inp} value={form.hc_last_name} onChange={(e) => set("hc_last_name", e.target.value)} /></label>
+                  <label style={{ fontSize: 12, gridColumn: "span 2" }}>
+                    New {r.field === "ad_email" ? "AD" : "head coach"} email
+                    <input style={{ ...inp, borderColor: "#1c5fb3", fontWeight: 700 }} value={form.email} onChange={(e) => set("email", e.target.value)} placeholder="name@school.org" />
+                  </label>
+                  <label style={{ fontSize: 12 }}>Coach cell<input style={inp} value={form.hc_cell} onChange={(e) => set("hc_cell", e.target.value)} /></label>
+                  <label style={{ fontSize: 12 }}>School office<input style={inp} value={form.hc_office} onChange={(e) => set("hc_office", e.target.value)} /></label>
+                  <label style={{ fontSize: 12 }}>AD name<input style={inp} value={form.ad_name} onChange={(e) => set("ad_name", e.target.value)} /></label>
+                  {r.field !== "ad_email" && <label style={{ fontSize: 12 }}>AD email<input style={inp} value={form.ad_email} onChange={(e) => set("ad_email", e.target.value)} /></label>}
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
+                  <label style={{ fontSize: 12 }}>
+                    How do you know?{" "}
+                    <select value={how} onChange={(e) => setHow(e.target.value)} style={{ border: "1px solid #dde1e7", borderRadius: 7, padding: "6px 8px" }}>
+                      {HOW.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                    </select>
+                  </label>
+                  <button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving..." : "Save the correction"}</button>
+                  {r.stage === "open" && <button type="button" className="btn btn-danger btn-sm" disabled={saving} onClick={removeIt}>No working address: remove it</button>}
+                </div>
+                <div style={{ fontSize: 12, color: "#697386", marginTop: 6 }}>
+                  Saving logs every change in the school's history. A guess is marked unverified. The new address is emailed only after you queue it and send from Check-in Emails. If it bounces too, it lands back here.
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function clean(v) {
+  return String(v == null ? "" : v).trim();
+}
