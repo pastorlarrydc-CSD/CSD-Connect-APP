@@ -143,7 +143,7 @@ export default function CheckinResponsesPage() {
                   .sort()
                   .map((k) => (
                     <div key={k}>
-                      Class of {k.replace("sheet_", "")}:{" "}
+                      {k === "sheet_link" ? "Prospect list" : `Class of ${k.replace("sheet_", "")}`}:{" "}
                       {/^https?:\/\//i.test(r.proposed[k]) ? (
                         <a href={r.proposed[k]} target="_blank" rel="noopener noreferrer" style={{ wordBreak: "break-all" }}>{r.proposed[k]}</a>
                       ) : (
