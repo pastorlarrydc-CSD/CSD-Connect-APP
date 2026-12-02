@@ -140,7 +140,6 @@ export default function CheckinPage() {
       </div>
     );
   if (state === "done") {
-    const yearsText = years.length > 1 ? `${years.slice(0, -1).join(", ")} and ${years[years.length - 1]}` : years.join("");
     return (
       <div style={css.page}>
         <div style={css.card}>
@@ -154,8 +153,8 @@ export default function CheckinPage() {
               <h2 style={{ fontSize: 18, margin: "0 0 6px" }}>One more thing{doneKind === "left" ? " -- for the new head coach" : ""}</h2>
               <p style={{ fontSize: 14, color: "#444", margin: "0 0 8px" }}>
                 {doneKind === "left"
-                  ? `Please forward our email to the new head coach so they can send us their prospect list. If you still have your list, you can send it here.`
-                  : `Do you keep a prospect list for the ${yearsText} classes? Small college programs use these lists to find players they would otherwise miss. One list with all the classes is perfect.`}
+                  ? `Please forward our email to the new head coach so they can send us their list of 2027 seniors and 2028 juniors. If you still have your list, you can send it here.`
+                  : `Your seniors come first, Coach. Send us your list of 2027 seniors, and add your 2028 juniors while you're at it. College coaches are building their 2028 boards right now and are still looking for 2027 players. One list is perfect.`}
               </p>
               <label style={css.label}>Link to your list (Google Sheet, Drive file, or any link that opens in a browser)</label>
               <input style={css.input} value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" inputMode="url" />
