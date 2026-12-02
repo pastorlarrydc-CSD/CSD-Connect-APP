@@ -32,7 +32,7 @@ export default function CheckinPage() {
   const { token } = useParams();
   const [state, setState] = useState("loading"); // loading | ready | invalid | done
   const [data, setData] = useState(null);
-  const [mode, setMode] = useState("yes");
+  const [mode, setMode] = useState("sheet");
   const [form, setForm] = useState({});
   const [leftForm, setLeftForm] = useState({ new_coach_name: "", new_coach_email: "" });
   const [note, setNote] = useState("");
@@ -62,7 +62,7 @@ export default function CheckinPage() {
         for (const [k] of FIELDS) f[k] = j.snapshot?.[k] || "";
         setForm(f);
         const a = new URLSearchParams(window.location.search).get("a");
-        setMode(a === "update" ? "update" : a === "left" ? "left" : "yes");
+        setMode(a === "update" ? "update" : a === "left" ? "left" : a === "yes" ? "yes" : "sheet");
         shownAt.current = Date.now();
         setState("ready");
       } catch {
@@ -181,6 +181,71 @@ export default function CheckinPage() {
     ["Athletic director", snap.ad_name],
     ["AD email", snap.ad_email],
   ].filter(([, v]) => v);
+
+  const sheetBlock = (
+    <div>
+      <h1 style={css.h1}>Send us your list, Coach</h1>
+      <p style={css.sub}>{[snap.school_name, [snap.city, snap.state].filter(Boolean).join(", ")].filter(Boolean).join(" -- ")}</p>
+      {sheetState === "sent" && (
+        <div style={{ background: "#eef8f0", border: "1px solid #cfe8d6", borderRadius: 10, padding: 16, fontSize: 16 }}>
+          <strong>Thank you, Coach.</strong> We received your list. If you have anything else, just reply to our email.
+        </div>
+      )}
+      {sheetState === "emailing" && (
+        <div style={{ background: "#eef8f0", border: "1px solid #cfe8d6", borderRadius: 10, padding: 16, fontSize: 16 }}>
+          <strong>Thank you, Coach.</strong> Just reply to the email we sent you and attach your list. Your contact info on the sheet is all we need.
+        </div>
+      )}
+      {sheetState === "form" && (
+        <div>
+          <p style={{ fontSize: 15, color: "#333", margin: "0 0 8px" }}>
+            Your seniors come first, Coach. Send us your list of 2027 seniors, and add your 2028 juniors while you're at it. College coaches are building their 2028 boards right now and are still looking for 2027 players. One list is perfect.
+          </p>
+          <label style={css.label}>Link to your list (Google Sheet, Drive file, or any link that opens in a browser)</label>
+          <input style={css.input} value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" inputMode="url" />
+          {sheetErr && <div style={css.err}>{sheetErr}</div>}
+          <button type="button" disabled={sheetBusy} style={{ ...css.btn, ...css.btnGreen }} onClick={() => sendSheets(false)}>{sheetBusy ? "Sending..." : "Send my list"}</button>
+          <button type="button" disabled={sheetBusy} style={{ ...css.btn, ...css.btnGhost }} onClick={() => sendSheets(true)}>I'll email it instead</button>
+          <p style={{ fontSize: 13, color: "#666", margin: "14px 0 0" }}>No link? Just reply to our email with your file attached.</p>
+        </div>
+      )}
+    </div>
+  );
+
+  const contactBlock = (
+    <div>
+      <p style={{ fontSize: 13, color: "#666", margin: "0 0 6px" }}>What we have on file for you:</p>
+      <div style={{ margin: "0 0 10px" }}>
+        {shown.map(([l, v]) => (
+          <div key={l} style={{ ...css.row, fontSize: 13, padding: "3px 0" }}><span style={{ ...css.rowL, width: 140 }}>{l}</span><span>{v}</span></div>
+        ))}
+      </div>
+    </div>
+  );
+
+  if (mode === "sheet") {
+    return (
+      <div style={css.page}>
+        <div style={css.card}>
+          {data.responded && sheetState === "form" && <div style={{ ...css.err, background: "#eef5ff", color: "#1c3d6e" }}>We already have a reply from this link. You can send another if you have more.</div>}
+          {sheetBlock}
+          {/* Honeypot: hidden from people. */}
+          <input type="text" name="website" value={website} onChange={(e) => setWebsite(e.target.value)} tabIndex={-1} autoComplete="off" aria-hidden="true" style={{ position: "absolute", left: "-9999px", height: 0, width: 0, opacity: 0 }} />
+          <div style={{ borderTop: "1px solid #eceef2", marginTop: 20, paddingTop: 14 }}>
+            {contactBlock}
+            <p style={{ fontSize: 13, color: "#666", margin: 0 }}>
+              Still right?{" "}
+              <a href="#" style={{ color: "#1c3d6e" }} onClick={(e) => { e.preventDefault(); setMode("yes"); }}>Yes</a>
+              {" | "}
+              <a href="#" style={{ color: "#1c3d6e" }} onClick={(e) => { e.preventDefault(); setMode("update"); }}>Something changed</a>
+              {" | "}
+              <a href="#" style={{ color: "#1c3d6e" }} onClick={(e) => { e.preventDefault(); setMode("left"); }}>I'm no longer the coach</a>
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={css.page}>
