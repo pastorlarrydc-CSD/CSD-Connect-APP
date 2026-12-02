@@ -317,6 +317,9 @@ export default function AdminPage() {
               </Link>
               <Link href="/admin/checkin" className="btn btn-sm btn-gold" style={{ marginRight: 8 }}>
                 Check-in Emails
+                  </Link>
+                                <Link href="/admin/bounce-desk" className="btn btn-sm btn-gold" style={{ marginRight: 8 }}>
+                Bounce Desk
               </Link>
               <Link href="/admin/state-progress" className="btn btn-sm btn-gold">
                 State Progress
