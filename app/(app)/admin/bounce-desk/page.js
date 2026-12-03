@@ -22,6 +22,7 @@ const STAGES = [
   { key: "queued", label: "Queued", color: "#1c5fb3", hint: "Waiting in a campaign to be sent" },
   { key: "resent", label: "Re-sent", color: "#1e7145", hint: "A new email went to the corrected address" },
   { key: "confirmed", label: "Kept", color: "#5b6b86", hint: "Checked and correct. The bounce was a delivery block" },
+  { key: "closed", label: "Closed", color: "#8a8f9c", hint: "School closed or no football program. Nothing to fix" },
 ];
 const CONF = { high: ["#1e7145", "#e6f0ea"], medium: ["#8a6a12", "#fdf0d5"], low: ["#697386", "#eef0f3"] };
 const HOW = [
@@ -52,6 +53,7 @@ export default function BounceDeskPage() {
   const [state, setState] = useState("");
   const [stage, setStage] = useState("open");
   const [source, setSource] = useState("checkin");
+  const [sort, setSort] = useState("recent");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -82,7 +84,7 @@ export default function BounceDeskPage() {
     setLoading(true);
     setError("");
     try {
-      const qs = new URLSearchParams({ source, stage, state, q: qLive });
+      const qs = new URLSearchParams({ source, stage, state, q: qLive, sort });
       const res = await authedFetch(`/api/admin/bounce-desk?${qs.toString()}`);
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Could not load the list.");
@@ -92,7 +94,7 @@ export default function BounceDeskPage() {
     } finally {
       setLoading(false);
     }
-  }, [authedFetch, source, stage, state, qLive]);
+  }, [authedFetch, source, stage, state, qLive, sort]);
 
   useEffect(() => {
     if (canReview) load();
@@ -154,9 +156,10 @@ export default function BounceDeskPage() {
     URL.revokeObjectURL(a.href);
   }
 
-  const totals = data?.counts || { open: 0, fixed: 0, queued: 0, resent: 0, confirmed: 0, total: 0 };
+  const totals = data?.counts || { open: 0, fixed: 0, queued: 0, resent: 0, confirmed: 0, closed: 0, total: 0 };
   const done = totals.fixed + totals.queued + totals.resent + totals.confirmed;
-  const pct = totals.total ? Math.round((done / totals.total) * 100) : 0;
+  const workable = totals.total - totals.closed;
+  const pct = workable > 0 ? Math.round((done / workable) * 100) : 0;
 
   if (!canReview) return <div className="view"><p>Only verification staff or a system admin can use the Bounce Desk.</p></div>;
 
@@ -197,7 +200,7 @@ export default function BounceDeskPage() {
       <div style={{ marginBottom: 14 }}>
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#697386", marginBottom: 3 }}>
           <span>{pct}% of these bounces are handled (new address or confirmed correct)</span>
-          <span>{n(done)} of {n(totals.total)}</span>
+          <span>{n(done)} of {n(workable)}{totals.closed ? ` (${n(totals.closed)} closed schools not counted)` : ""}</span>
         </div>
         <div style={{ height: 8, background: "#eef0f3", borderRadius: 6, overflow: "hidden" }}>
           <div style={{ width: `${pct}%`, height: "100%", background: "#1e7145" }} />
@@ -241,6 +244,16 @@ export default function BounceDeskPage() {
           <select value={stage} onChange={(e) => setStage(e.target.value)}>
             <option value="all">All</option>
             {STAGES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label>Sort</label>
+          <select value={sort} onChange={(e) => setSort(e.target.value)}>
+            <option value="recent">Newest first</option>
+            <option value="school">School A to Z</option>
+            <option value="school_desc">School Z to A</option>
+            <option value="state">State, then school A to Z</option>
+            <option value="coach">Coach last name A to Z</option>
           </select>
         </div>
         <div className="field">
