@@ -8,6 +8,8 @@
 //                                         -> ranked replacement addresses + mail-server check (read-only)
 // POST { action: "save", school_id, field, fields, how, bounced }
 //                                         -> edit the school (logged in school_change_log) and close the bounce
+// POST { action: "confirm_same", school_id, field, bounced }
+//                                         -> the address was re-checked and is correct: keep it, mark the bounce confirmed
 // POST { action: "remove", school_id, field, bounced }
 //                                         -> take a dead address off the school
 // POST { action: "sync_resend" }          -> ask Resend what happened to recent check-in emails and record
@@ -102,7 +104,7 @@ async function loadList(admin, { source, state, stage, q }) {
   // 2) logged bounce events (hard only)
   const { data: events, error: eErr } = await admin
     .from("email_bounce_events")
-    .select("id,school_id,email_field,bounced_email,bounce_type,source,detected_at,reviewed,reviewed_at")
+    .select("id,school_id,email_field,bounced_email,bounce_type,source,detected_at,reviewed,reviewed_at,manually_confirmed_at")
     .neq("bounce_type", "soft")
     .order("detected_at", { ascending: false })
     .limit(4000);
@@ -114,10 +116,13 @@ async function loadList(admin, { source, state, stage, q }) {
     const field = e.email_field === "ad_email" ? "ad_email" : "hc_email";
     const key = `${e.school_id}|${field}|${emailKey(e.bounced_email)}`;
     sourcesSeen.set(e.source || "Other", (sourcesSeen.get(e.source || "Other") || 0) + 1);
-    if (rows.has(key)) continue;
+    if (rows.has(key)) {
+      if (e.manually_confirmed_at) rows.get(key).confirmed = true;
+      continue;
+    }
     rows.set(key, {
       key, school_id: e.school_id, field, bounced_email: emailKey(e.bounced_email), source: e.source || "Other",
-      when: e.detected_at, event_id: e.id, reviewed: !!e.reviewed, raw_reason: "", campaign_id: null, send_id: null,
+      when: e.detected_at, event_id: e.id, reviewed: !!e.reviewed, confirmed: !!e.manually_confirmed_at, raw_reason: "", campaign_id: null, send_id: null,
     });
   }
   for (const s of sends || []) {
@@ -169,7 +174,7 @@ async function loadList(admin, { source, state, stage, q }) {
     const sc = schools.get(r.school_id);
     if (!sc) continue;
     const current = emailKey(r.field === "ad_email" ? sc.ad_email : sc.hc_email);
-    let st = "open";
+    let st = r.confirmed ? "confirmed" : "open";
     if (current && current !== r.bounced_email) {
       const ns = newer.get(`${sc.id}|${current}`);
       st = ns === "sent" ? "resent" : ns ? "queued" : "fixed";
@@ -190,7 +195,7 @@ async function loadList(admin, { source, state, stage, q }) {
   }
 
   // counts (before the state / stage / search filters, so the tiles stay stable)
-  const counts = { open: 0, fixed: 0, queued: 0, resent: 0, total: out.length };
+  const counts = { open: 0, fixed: 0, queued: 0, resent: 0, confirmed: 0, total: out.length };
   for (const r of out) counts[r.stage] += 1;
   const states = [...new Set(out.map((r) => r.state).filter(Boolean))].sort();
 
@@ -210,7 +215,7 @@ async function loadList(admin, { source, state, stage, q }) {
     const needle = q.toLowerCase();
     view = view.filter((r) => [r.school, r.city, r.coach, r.bounced_email, r.current_email, r.ad_name, r.ad_email, r.state, r.domain].join(" ").toLowerCase().includes(needle));
   }
-  const rank = { open: 0, fixed: 1, queued: 2, resent: 3 };
+  const rank = { open: 0, fixed: 1, queued: 2, resent: 3, confirmed: 4 };
   view.sort((a, b) => rank[a.stage] - rank[b.stage] || String(b.when || "").localeCompare(String(a.when || "")));
   return {
     counts,
@@ -359,7 +364,16 @@ async function saveEdit(admin, user, body) {
     update[f] = v || null;
     changes.push({ school_id: schoolId, field_name: f, old_value: school[f] || null, new_value: v || null, source, changed_by: user.id });
   }
-  if (!changes.length) throw Object.assign(new Error("Nothing was changed."), { status: 400 });
+  if (!changes.length) {
+    const typed = emailKey(fields[field]);
+    if (bounced && typed && typed === bounced) {
+      throw Object.assign(
+        new Error("That is the same address that bounced, so there is nothing to change. If you confirmed it is correct (for example on the athletics site), use \"This address is correct: keep it\" instead."),
+        { status: 400 }
+      );
+    }
+    throw Object.assign(new Error("Nothing was changed."), { status: 400 });
+  }
 
   const now = new Date().toISOString();
   const schoolUpdate = { ...update };
@@ -389,6 +403,37 @@ async function saveEdit(admin, user, body) {
     }
   }
   return { ok: true, changed: changes.map((c) => c.field_name), lifted_flag: liftedFlag, shared_email: shared.map((s) => ({ id: s.id, name: s.name, city: s.city, state: s.state })) };
+}
+
+// The address was re-checked (athletics site, a call) and is right: the bounce was a delivery problem
+// at the school's end, not a wrong address. Stamp the bounce as manually confirmed and keep the address.
+async function confirmSame(admin, user, body) {
+  const schoolId = Number(body.school_id);
+  const field = body.field === "ad_email" ? "ad_email" : "hc_email";
+  const bounced = emailKey(body.bounced);
+  const { data: school } = await admin.from("schools").select(SCHOOL_COLS).eq("id", schoolId).maybeSingle();
+  if (!school) throw Object.assign(new Error("School not found."), { status: 404 });
+  if (emailKey(school[field]) !== bounced) throw Object.assign(new Error("The email on file is no longer that address. Refresh the list."), { status: 409 });
+  const now = new Date().toISOString();
+  const { error } = await admin
+    .from("email_bounce_events")
+    .update({ reviewed: true, reviewed_at: now, reviewed_by: user.id, manually_confirmed_at: now, manually_confirmed_by: user.id })
+    .eq("school_id", schoolId)
+    .eq("email_field", field)
+    .eq("bounced_email", bounced);
+  if (error) throw error;
+  const { error: logErr } = await admin.from("school_change_log").insert({
+    school_id: schoolId, field_name: "bounce_confirmed", old_value: bounced, new_value: bounced,
+    source: "Bounce Desk - address re-checked and confirmed correct (the bounce was a delivery block, not a bad address)", changed_by: user.id,
+  });
+  if (logErr) throw logErr;
+  let lifted = false;
+  if (field === "hc_email" && school.needs_review && String(school.needs_review_note || "").startsWith(FLAG_PREFIX)) {
+    const { error: nrErr } = await admin.from("schools").update(NEEDS_REVIEW_CLEAR_FIELDS).eq("id", schoolId);
+    if (nrErr) throw nrErr;
+    lifted = true;
+  }
+  return { ok: true, lifted_flag: lifted };
 }
 
 async function removeAddress(admin, user, body) {
@@ -520,6 +565,10 @@ export async function POST(req) {
     if (action === "save") {
       if (!Number(body.school_id)) return NextResponse.json({ error: "school_id is required." }, { status: 400 });
       return NextResponse.json(await saveEdit(admin, auth.user, body));
+    }
+    if (action === "confirm_same") {
+      if (!Number(body.school_id)) return NextResponse.json({ error: "school_id is required." }, { status: 400 });
+      return NextResponse.json(await confirmSame(admin, auth.user, body));
     }
     if (action === "remove") {
       if (!Number(body.school_id)) return NextResponse.json({ error: "school_id is required." }, { status: 400 });
