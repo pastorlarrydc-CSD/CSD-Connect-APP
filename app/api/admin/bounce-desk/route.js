@@ -2,7 +2,7 @@
 //
 // The Bounce Desk: every address that bounced, in one list, with a way to fix it.
 //
-// GET  ?source=&state=&stage=&q=         -> the bounce list (check-in sends that Resend bounced, plus the
+// GET  ?source=&state=&stage=&q=&sort=   -> the bounce list (check-in sends that Resend bounced, plus the
 //                                           bounces logged by Bounce Intake and the nightly checks)
 // POST { action: "candidates", school_id, field, bounced }
 //                                         -> ranked replacement addresses + mail-server check (read-only)
@@ -91,7 +91,7 @@ async function hasMailServer(domain) {
 
 // ------------------------------------------------------------------ GET: the list
 
-async function loadList(admin, { source, state, stage, q }) {
+async function loadList(admin, { source, state, stage, q, sort }) {
   // 1) check-in sends that bounced
   const { data: sends, error: sErr } = await admin
     .from("checkin_sends")
@@ -179,6 +179,8 @@ async function loadList(admin, { source, state, stage, q }) {
       const ns = newer.get(`${sc.id}|${current}`);
       st = ns === "sent" ? "resent" : ns ? "queued" : "fixed";
     }
+    // A school that is closed (or has no football program) needs no new address.
+    if (sc.is_closed) st = "closed";
     const reason = decodeReason(r.raw_reason || (r.source === CHECKIN_SOURCE ? "" : "hard bounce"));
     out.push({
       ...r,
@@ -195,7 +197,7 @@ async function loadList(admin, { source, state, stage, q }) {
   }
 
   // counts (before the state / stage / search filters, so the tiles stay stable)
-  const counts = { open: 0, fixed: 0, queued: 0, resent: 0, confirmed: 0, total: out.length };
+  const counts = { open: 0, fixed: 0, queued: 0, resent: 0, confirmed: 0, closed: 0, total: out.length };
   for (const r of out) counts[r.stage] += 1;
   const states = [...new Set(out.map((r) => r.state).filter(Boolean))].sort();
 
@@ -215,8 +217,14 @@ async function loadList(admin, { source, state, stage, q }) {
     const needle = q.toLowerCase();
     view = view.filter((r) => [r.school, r.city, r.coach, r.bounced_email, r.current_email, r.ad_name, r.ad_email, r.state, r.domain].join(" ").toLowerCase().includes(needle));
   }
-  const rank = { open: 0, fixed: 1, queued: 2, resent: 3, confirmed: 4 };
-  view.sort((a, b) => rank[a.stage] - rank[b.stage] || String(b.when || "").localeCompare(String(a.when || "")));
+  const rank = { open: 0, fixed: 1, queued: 2, resent: 3, confirmed: 4, closed: 5 };
+  const byText = (x, y) => String(x || "").localeCompare(String(y || ""), "en", { sensitivity: "base" });
+  const lastName = (r) => r.hc_last_name || r.coach || "";
+  if (sort === "school") view.sort((a, b) => byText(a.school, b.school) || byText(a.city, b.city));
+  else if (sort === "school_desc") view.sort((a, b) => byText(b.school, a.school));
+  else if (sort === "state") view.sort((a, b) => byText(a.state, b.state) || byText(a.school, b.school));
+  else if (sort === "coach") view.sort((a, b) => (lastName(a) ? 0 : 1) - (lastName(b) ? 0 : 1) || byText(lastName(a), lastName(b)) || byText(a.school, b.school));
+  else view.sort((a, b) => rank[a.stage] - rank[b.stage] || String(b.when || "").localeCompare(String(a.when || "")));
   return {
     counts,
     states,
@@ -240,6 +248,7 @@ export async function GET(req) {
       state: clean(sp.get("state")).toUpperCase(),
       stage: sp.get("stage") || "all",
       q: clean(sp.get("q")).slice(0, 80),
+      sort: sp.get("sort") || "recent",
     });
     return NextResponse.json(data);
   } catch (e) {
