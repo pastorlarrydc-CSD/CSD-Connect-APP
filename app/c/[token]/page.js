@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
+import Handoff from "./Handoff";
 
 // Public page behind the check-in email's buttons (no login). Lives outside app/(app)/ like
 // app/submit-prospect. Nothing here changes a school record: the answer goes to a reviewer.
@@ -139,6 +140,8 @@ export default function CheckinPage() {
         </div>
       </div>
     );
+  // The "Ask the AD" email has its own page (see Handoff.js).
+  if (data?.snapshot?.mode === "ad_ask") return <Handoff token={token} data={data} />;
   if (state === "done") {
     return (
       <div style={css.page}>
