@@ -2,7 +2,7 @@
 //
 // The Bounce Desk: every address that bounced, in one list, with a way to fix it.
 //
-// GET  ?source=&state=&stage=&q=&sort=   -> the bounce list (check-in sends that Resend bounced, plus the
+// GET  ?source=&state=&stage=&q=&sort=&ask=   -> the bounce list (check-in sends that Resend bounced, plus the
 //                                           bounces logged by Bounce Intake and the nightly checks)
 // POST { action: "candidates", school_id, field, bounced }
 //                                         -> ranked replacement addresses + mail-server check (read-only)
@@ -12,10 +12,17 @@
 //                                         -> the address was re-checked and is correct: keep it, mark the bounce confirmed
 // POST { action: "remove", school_id, field, bounced }
 //                                         -> take a dead address off the school
+// POST { action: "ask_ad", school_id, bounced }
+//                                         -> queue the "Ask the AD" email (sends nothing; send it from Check-in Emails)
+// POST { action: "ask_ad_bulk", items: [{school_id, bounced}], dry_run }
+//                                         -> the same for many schools; dry_run only counts who would be asked
+// POST { action: "close_school", school_id, category, reason }
+//                                         -> close a school that has no football program (same steps as the school page)
 // POST { action: "sync_resend" }          -> ask Resend what happened to recent check-in emails and record
 //                                           any bounce the webhook missed (same rules as the webhook)
 //
-// Reviewer-only (verifier / sysadmin). Uses only existing tables. Nothing is sent from here.
+// Reviewer-only (verifier / sysadmin). Uses only existing tables. Nothing is sent from here: "Ask the AD"
+// only queues rows in the standing campaign "AD handoff - Bounce Desk" (test mode until you turn real sending on).
 import { NextResponse } from "next/server";
 import dns from "node:dns/promises";
 import { getSupabaseRouteClient } from "@/lib/supabase/routeClient";
@@ -23,6 +30,7 @@ import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { NEEDS_REVIEW_CLEAR_FIELDS } from "@/lib/needsReview";
 import { findSharedWarnings } from "@/lib/sharedEmail";
 import { emailKey, domainOf, isPersonalDomain } from "@/lib/bounceIntake";
+import { AD_ASK_CAMPAIGN, AD_ASK_SUBJECT, AD_REMIND_DAYS, AD_ASK_REPEAT_DAYS, adAskSnapshot, isAdAsk, makeToken, normEmail, validEmail } from "@/lib/checkin";
 import { decodeReason, patternInsight, rankCandidates, diagnoseAddress, searchLinks, validAddress, parseResendTime } from "@/lib/bounceDesk";
 
 export const maxDuration = 60;
@@ -40,7 +48,9 @@ const HOW_LABEL = {
   confirmed: "confirmed by phone or by the coach",
   guess: "pattern guess, not confirmed",
   other: "edited by hand",
+  ad_reply: "told to us by the AD or coach (Ask-the-AD reply)",
 };
+const DAY = 86400000;
 const FLAG_PREFIX = "Head coach email hard-bounced";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -91,7 +101,7 @@ async function hasMailServer(domain) {
 
 // ------------------------------------------------------------------ GET: the list
 
-async function loadList(admin, { source, state, stage, q, sort }) {
+async function loadList(admin, { source, state, stage, q, sort, ask }) {
   // 1) check-in sends that bounced
   const { data: sends, error: sErr } = await admin
     .from("checkin_sends")
@@ -169,6 +179,7 @@ async function loadList(admin, { source, state, stage, q, sort }) {
     for (const s of data || []) newer.set(`${s.school_id}|${emailKey(s.to_email)}`, s.status);
   }
 
+  const asks = await loadAsks(admin, ids);
   const out = [];
   for (const r of list) {
     const sc = schools.get(r.school_id);
@@ -191,6 +202,7 @@ async function loadList(admin, { source, state, stage, q, sort }) {
       ad_name: sc.ad_name || "", ad_email: sc.ad_email || "",
       athletics_url: sc.athletics_url || "", website: sc.website || "",
       needs_review: !!sc.needs_review,
+      ask: asks.get(sc.id) || null,
       current_email: current, domain: domainOf(r.bounced_email), stage: st,
       reason: { kind: reason.kind, headline: reason.headline },
     });
@@ -210,7 +222,22 @@ async function loadList(admin, { source, state, stage, q, sort }) {
   const readyByCampaign = new Map();
   for (const r of out) if (r.stage === "fixed" && r.campaign_id) readyByCampaign.set(r.campaign_id, (readyByCampaign.get(r.campaign_id) || 0) + 1);
 
+  // where the "Ask the AD" emails stand, for the open head-coach rows
+  const askCounts = { none: 0, queued: 0, waiting: 0, answered: 0 };
+  for (const r of out) {
+    if (r.stage !== "open" || r.field !== "hc_email") continue;
+    const a = r.ask;
+    if (a && a.answer && a.answer.status === "pending") askCounts.answered += 1;
+    else if (a && (a.status === "queued" || a.status === "sending")) askCounts.queued += 1;
+    else if (a && a.status === "sent") askCounts.waiting += 1;
+    else askCounts.none += 1;
+  }
+
   let view = out;
+  if (ask === "none") view = view.filter((r) => !r.ask || ["bounced", "failed", "skipped"].includes(r.ask.status));
+  else if (ask === "queued") view = view.filter((r) => r.ask && (r.ask.status === "queued" || r.ask.status === "sending"));
+  else if (ask === "waiting") view = view.filter((r) => r.ask && r.ask.status === "sent" && !(r.ask.answer && r.ask.answer.status === "pending"));
+  else if (ask === "answered") view = view.filter((r) => r.ask && r.ask.answer && r.ask.answer.status === "pending");
   if (state) view = view.filter((r) => r.state === state);
   if (stage && stage !== "all") view = view.filter((r) => r.stage === stage);
   if (q) {
@@ -229,6 +256,7 @@ async function loadList(admin, { source, state, stage, q, sort }) {
     counts,
     states,
     domains,
+    ask_counts: askCounts,
     ready_campaigns: [...readyByCampaign.entries()].map(([campaign_id, n]) => ({ campaign_id, n })),
     sources: [...sourceCounts.entries()].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n),
     shown: Math.min(view.length, MAX_ROWS),
@@ -249,6 +277,7 @@ export async function GET(req) {
       stage: sp.get("stage") || "all",
       q: clean(sp.get("q")).slice(0, 80),
       sort: sp.get("sort") || "recent",
+      ask: sp.get("ask") || "all",
     });
     return NextResponse.json(data);
   } catch (e) {
@@ -342,6 +371,271 @@ async function candidatesFor(admin, body) {
   };
 }
 
+// ------------------------------------------------------------------ "Ask the AD"
+
+// Every "Ask the AD" email for these schools and any answer to it: school_id -> summary (latest ask wins).
+async function loadAsks(admin, ids) {
+  const out = new Map();
+  if (!ids.length) return out;
+  const sends = [];
+  for (const part of chunk(ids, IN_CHUNK)) {
+    const { data, error } = await admin
+      .from("checkin_sends")
+      .select("id,school_id,to_email,status,sent_at,created_at,responded_at,snapshot")
+      .in("school_id", part)
+      .eq("to_field", "ad_email")
+      .order("id", { ascending: true });
+    if (error) throw error;
+    for (const x of data || []) if (isAdAsk(x.snapshot)) sends.push(x);
+  }
+  for (const x of sends) {
+    const prev = out.get(x.school_id);
+    out.set(x.school_id, {
+      send_id: x.id,
+      status: x.status,
+      to: x.to_email,
+      sent_at: x.sent_at,
+      queued_at: x.created_at,
+      reminder: !!x.snapshot.reminder,
+      reminded: (prev && prev.reminded) || !!x.snapshot.reminder,
+      answer: null,
+    });
+  }
+  const sendIds = sends.map((x) => x.id);
+  for (const part of chunk(sendIds, IN_CHUNK)) {
+    const { data, error } = await admin
+      .from("checkin_responses")
+      .select("id,send_id,school_id,kind,proposed,note,submitter_name,status,created_at")
+      .in("send_id", part)
+      .order("id", { ascending: true });
+    if (error) throw error;
+    for (const r of data || []) {
+      if (!["update", "nofootball"].includes(r.kind) || r.status === "dismissed") continue;
+      const a = out.get(r.school_id);
+      if (!a) continue;
+      a.answer = {
+        id: r.id,
+        kind: r.kind,
+        status: r.status,
+        proposed: r.proposed || {},
+        note: r.note || "",
+        name: r.submitter_name || "",
+        at: r.created_at,
+      };
+    }
+  }
+  return out;
+}
+
+// The standing campaign the "Ask the AD" emails live in. Created on first use with the sender, reply-to,
+// mailing address and site address of your latest check-in campaign, and always in TEST MODE: nothing
+// goes to a real AD until you turn real sending on for it in Check-in Emails.
+async function adAskCampaign(admin, userId) {
+  const { data: found } = await admin.from("checkin_campaigns").select("*").eq("name", AD_ASK_CAMPAIGN).order("id", { ascending: false }).limit(1).maybeSingle();
+  if (found) return found;
+  const { data: base } = await admin
+    .from("checkin_campaigns")
+    .select("from_email,reply_to,footer_address,base_url")
+    .neq("name", AD_ASK_CAMPAIGN)
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!base) throw Object.assign(new Error("Create a check-in campaign first, so the sender and mailing address can be copied from it."), { status: 400 });
+  const { data: made, error } = await admin
+    .from("checkin_campaigns")
+    .insert({
+      name: AD_ASK_CAMPAIGN,
+      state_filter: null,
+      subject: AD_ASK_SUBJECT,
+      intro: null,
+      from_email: base.from_email,
+      reply_to: base.reply_to,
+      footer_address: base.footer_address,
+      base_url: base.base_url,
+      test_mode: true,
+      status: "draft",
+      created_by: userId,
+    })
+    .select("*")
+    .single();
+  if (error) throw error;
+  return made;
+}
+
+// Decide, for each { school, bounced } pair, whether an "Ask the AD" email can be queued, and why not if not.
+// Loads what it needs in batches so asking for a whole state's list stays fast.
+async function askEligibility(admin, items, now = Date.now()) {
+  const ids = [...new Set(items.map((i) => i.school.id))];
+  const asks = await loadAsks(admin, ids);
+  const deadSets = new Map(); // school_id -> Set of addresses that bounced there
+  for (const part of chunk(ids, IN_CHUNK)) {
+    const { data, error } = await admin.from("email_bounce_events").select("school_id,bounced_email,bounce_type").in("school_id", part);
+    if (error) throw error;
+    for (const e of data || []) {
+      if (e.bounce_type === "soft") continue;
+      if (!deadSets.has(e.school_id)) deadSets.set(e.school_id, new Set());
+      deadSets.get(e.school_id).add(normEmail(e.bounced_email));
+    }
+  }
+  const ads = [...new Set(items.map((i) => normEmail(i.school.ad_email)).filter(Boolean))];
+  const unsub = new Set();
+  const asked = new Map(); // AD address -> school name already being asked about it
+  for (const part of chunk(ads, IN_CHUNK)) {
+    const { data: un, error } = await admin.from("email_unsubscribes").select("email").in("email", part);
+    if (error) throw error;
+    for (const u of un || []) unsub.add(normEmail(u.email));
+    const { data: sd, error: e2 } = await admin
+      .from("checkin_sends")
+      .select("school_id,to_email,status,sent_at,created_at,responded_at,snapshot")
+      .in("to_email", part)
+      .eq("to_field", "ad_email")
+      .in("status", ["queued", "sending", "sent"]);
+    if (e2) throw e2;
+    for (const x of sd || []) {
+      if (!isAdAsk(x.snapshot) || x.responded_at) continue; // an AD who already answered can be asked about the next school
+      const t = Date.parse(x.sent_at || x.created_at || "") || now;
+      if (now - t < AD_ASK_REPEAT_DAYS * DAY) asked.set(`${normEmail(x.to_email)}|${x.school_id}`, x.snapshot.school_name || "another school");
+    }
+  }
+
+  const out = [];
+  const batchAd = new Map(); // AD address -> school name in this same batch
+  for (const { school: sc, bounced } of items) {
+    const ad = normEmail(sc.ad_email);
+    const label = { school_id: sc.id, school: sc.name, city: sc.city, ad_email: ad, bounced };
+    const no = (why) => out.push({ ...label, ok: false, why });
+    if (sc.is_closed) { no("School is closed."); continue; }
+    if (!bounced || normEmail(sc.hc_email) !== normEmail(bounced)) { no("The coach's address was already changed."); continue; }
+    if (!ad || !validEmail(ad)) { no("No athletic director email on file."); continue; }
+    if (ad === normEmail(bounced)) { no("The AD's address is the one that bounced."); continue; }
+    if ((deadSets.get(sc.id) || new Set()).has(ad)) { no("The AD's address has bounced before."); continue; }
+    if (unsub.has(ad)) { no("The AD asked not to be emailed."); continue; }
+    // another school, same AD: ask about one at a time so an AD never gets a pile of emails
+    let other = null;
+    for (const [k, nm] of asked) if (k.startsWith(`${ad}|`) && Number(k.split("|")[1]) !== sc.id) other = nm;
+    if (other) { no(`This AD is already being asked about ${other}. Wait for that answer first.`); continue; }
+    if (batchAd.has(ad)) { no(`This AD is already in this batch for ${batchAd.get(ad)}. Wait for that answer first.`); continue; }
+
+    const a = asks.get(sc.id);
+    let reminder = false;
+    if (a) {
+      const sentAt = Date.parse(a.sent_at || a.queued_at || "") || 0;
+      const ageDays = (now - sentAt) / DAY;
+      if (a.answer && a.answer.status === "pending") { no("The AD already answered. Use the answer shown on the row."); continue; }
+      if (a.status === "queued" || a.status === "sending") { no("Already queued. Send it from Check-in Emails."); continue; }
+      if (a.status === "bounced") { no("The AD's address bounced, so the email never arrived."); continue; }
+      if (a.status === "sent") {
+        if (a.answer && ageDays < AD_ASK_REPEAT_DAYS) { no("The AD already answered earlier."); continue; }
+        if (ageDays < AD_REMIND_DAYS) { no(`Asked ${Math.max(0, Math.floor(ageDays))} day(s) ago. A reminder opens after ${AD_REMIND_DAYS} days.`); continue; }
+        if (a.reminded && ageDays < AD_ASK_REPEAT_DAYS) { no("Asked and reminded with no answer. Try the school office by phone."); continue; }
+        reminder = !a.reminded && ageDays < AD_ASK_REPEAT_DAYS;
+      }
+    }
+    batchAd.set(ad, sc.name);
+    out.push({ ...label, ok: true, reminder });
+  }
+  return out;
+}
+
+async function queueAsks(admin, user, items, dryRun) {
+  const rows = await askEligibility(admin, items);
+  const ok = rows.filter((r) => r.ok);
+  const skipped = rows.filter((r) => !r.ok).map(({ school_id, school, why }) => ({ school_id, school, why }));
+  if (dryRun || !ok.length) {
+    return { dry_run: true, eligible: ok.map(({ school_id, school, city, ad_email, reminder }) => ({ school_id, school, city, ad_email, reminder })), skipped };
+  }
+  const camp = await adAskCampaign(admin, user.id);
+  const byId = new Map(items.map((i) => [i.school.id, i.school]));
+  const records = ok.map((r) => ({
+    campaign_id: camp.id,
+    school_id: r.school_id,
+    token: makeToken(),
+    to_email: r.ad_email,
+    to_field: "ad_email",
+    snapshot: adAskSnapshot(byId.get(r.school_id), { bounced: r.bounced, reminder: r.reminder }),
+    status: "queued",
+  }));
+  for (const part of chunk(records, 100)) {
+    const { error } = await admin.from("checkin_sends").insert(part);
+    if (error) throw error;
+  }
+  if (camp.status === "done") await admin.from("checkin_campaigns").update({ status: "draft" }).eq("id", camp.id);
+  return { dry_run: false, queued: records.length, reminders: ok.filter((r) => r.reminder).length, skipped, campaign_id: camp.id, campaign_name: camp.name, test_mode: camp.test_mode };
+}
+
+async function askAd(admin, user, body) {
+  const schoolId = Number(body.school_id);
+  const { data: school } = await admin.from("schools").select(SCHOOL_COLS).eq("id", schoolId).maybeSingle();
+  if (!school) throw Object.assign(new Error("School not found."), { status: 404 });
+  const res = await queueAsks(admin, user, [{ school, bounced: emailKey(body.bounced) }], false);
+  if (!res.queued) {
+    const why = res.skipped[0]?.why || "That school can't be asked right now.";
+    throw Object.assign(new Error(why), { status: 409 });
+  }
+  return res;
+}
+
+async function askAdBulk(admin, user, body) {
+  const raw = Array.isArray(body.items) ? body.items.slice(0, 300) : [];
+  const ids = [...new Set(raw.map((i) => Number(i && i.school_id)).filter(Boolean))];
+  if (!ids.length) throw Object.assign(new Error("Nothing to ask about."), { status: 400 });
+  const schools = new Map();
+  for (const part of chunk(ids, IN_CHUNK)) {
+    const { data, error } = await admin.from("schools").select(SCHOOL_COLS).in("id", part);
+    if (error) throw error;
+    for (const s of data || []) schools.set(s.id, s);
+  }
+  const items = [];
+  const seen = new Set();
+  for (const i of raw) {
+    const sc = schools.get(Number(i.school_id));
+    if (!sc || seen.has(sc.id)) continue;
+    seen.add(sc.id);
+    items.push({ school: sc, bounced: emailKey(i.bounced) });
+  }
+  return queueAsks(admin, user, items, body.dry_run !== false);
+}
+
+// An answer to the Ask-the-AD email has been used (the coach's details were saved from it): mark it applied.
+async function closeAdAnswer(admin, { schoolId, userId, now }) {
+  const asks = await loadAsks(admin, [schoolId]);
+  const a = asks.get(schoolId);
+  if (a && a.answer && a.answer.status === "pending" && a.answer.kind === "update") {
+    await admin.from("checkin_responses").update({ status: "applied", reviewed_by: userId, reviewed_at: now }).eq("id", a.answer.id);
+  }
+}
+
+// Close a school that has no football program. The same steps as the school page's "mark closed" button.
+async function closeSchool(admin, user, body) {
+  const schoolId = Number(body.school_id);
+  const category = ["football_discontinued", "school_closed"].includes(body.category) ? body.category : "football_discontinued";
+  const reason = clean(body.reason).slice(0, 300);
+  const { data: school } = await admin.from("schools").select(SCHOOL_COLS).eq("id", schoolId).maybeSingle();
+  if (!school) throw Object.assign(new Error("School not found."), { status: 404 });
+  if (school.is_closed) throw Object.assign(new Error("That school is already closed."), { status: 409 });
+  const now = new Date().toISOString();
+  const { error } = await admin
+    .from("schools")
+    .update({ is_closed: true, closed_at: now, closed_by: user.id, closed_reason: reason || null, closed_category: category })
+    .eq("id", schoolId);
+  if (error) throw error;
+  const label = category === "football_discontinued" ? "Football program discontinued (manual)" : "Marked closed (manual)";
+  await admin.from("school_change_log").insert({
+    school_id: schoolId, field_name: "is_closed", old_value: "false", new_value: "true",
+    source: reason ? `${label}: ${reason}` : label, changed_by: user.id,
+  });
+  for (const table of ["coach_info_batch_items", "social_batch_items", "athletics_batch_items", "maxpreps_batch_items"]) {
+    await admin.from(table).update({ review_status: "skipped", reviewed_at: now, reviewed_by: user.id }).eq("school_id", schoolId).eq("review_status", "pending");
+  }
+  // the AD's "no football" answer, if any, has been acted on
+  const asks = await loadAsks(admin, [schoolId]);
+  const a = asks.get(schoolId);
+  if (a && a.answer && a.answer.status === "pending") {
+    await admin.from("checkin_responses").update({ status: "applied", reviewed_by: user.id, reviewed_at: now }).eq("id", a.answer.id);
+  }
+  return { ok: true };
+}
+
 async function closeBounce(admin, { schoolId, field, bounced, userId, now }) {
   await admin
     .from("email_bounce_events")
@@ -402,6 +696,7 @@ async function saveEdit(admin, user, body) {
   const { error: logErr } = await admin.from("school_change_log").insert(changes);
   if (logErr) throw logErr;
   if (emailChanged && bounced) await closeBounce(admin, { schoolId, field, bounced, userId: user.id, now });
+  if (emailChanged && field === "hc_email") await closeAdAnswer(admin, { schoolId, userId: user.id, now });
 
   let shared = [];
   if (update.hc_email || update.ad_email) {
@@ -582,6 +877,15 @@ export async function POST(req) {
     if (action === "remove") {
       if (!Number(body.school_id)) return NextResponse.json({ error: "school_id is required." }, { status: 400 });
       return NextResponse.json(await removeAddress(admin, auth.user, body));
+    }
+    if (action === "ask_ad") {
+      if (!Number(body.school_id)) return NextResponse.json({ error: "school_id is required." }, { status: 400 });
+      return NextResponse.json(await askAd(admin, auth.user, body));
+    }
+    if (action === "ask_ad_bulk") return NextResponse.json(await askAdBulk(admin, auth.user, body));
+    if (action === "close_school") {
+      if (!Number(body.school_id)) return NextResponse.json({ error: "school_id is required." }, { status: 400 });
+      return NextResponse.json(await closeSchool(admin, auth.user, body));
     }
     if (action === "sync_resend") return NextResponse.json(await syncResend(admin));
     return NextResponse.json({ error: "Unknown action." }, { status: 400 });
