@@ -21,6 +21,7 @@ const STAGES = [
   { key: "fixed", label: "Fixed", color: "#b8860b", hint: "New address saved, not emailed yet" },
   { key: "queued", label: "Queued", color: "#1c5fb3", hint: "Waiting in a campaign to be sent" },
   { key: "resent", label: "Re-sent", color: "#1e7145", hint: "A new email went to the corrected address" },
+  { key: "confirmed", label: "Kept", color: "#5b6b86", hint: "Checked and correct. The bounce was a delivery block" },
 ];
 const CONF = { high: ["#1e7145", "#e6f0ea"], medium: ["#8a6a12", "#fdf0d5"], low: ["#697386", "#eef0f3"] };
 const HOW = [
@@ -153,8 +154,8 @@ export default function BounceDeskPage() {
     URL.revokeObjectURL(a.href);
   }
 
-  const totals = data?.counts || { open: 0, fixed: 0, queued: 0, resent: 0, total: 0 };
-  const done = totals.fixed + totals.queued + totals.resent;
+  const totals = data?.counts || { open: 0, fixed: 0, queued: 0, resent: 0, confirmed: 0, total: 0 };
+  const done = totals.fixed + totals.queued + totals.resent + totals.confirmed;
   const pct = totals.total ? Math.round((done / totals.total) * 100) : 0;
 
   if (!canReview) return <div className="view"><p>Only verification staff or a system admin can use the Bounce Desk.</p></div>;
@@ -178,7 +179,7 @@ export default function BounceDeskPage() {
       {error && <div className="notice danger" style={{ marginBottom: 12 }}>{error}</div>}
       {notice && <div className="notice info" style={{ marginBottom: 12 }}>{notice}</div>}
 
-      <div className="grid grid-4" style={{ marginBottom: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 14, marginBottom: 12 }}>
         {STAGES.map((s) => (
           <button
             key={s.key}
@@ -195,7 +196,7 @@ export default function BounceDeskPage() {
       </div>
       <div style={{ marginBottom: 14 }}>
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#697386", marginBottom: 3 }}>
-          <span>{pct}% of these bounces have a new address</span>
+          <span>{pct}% of these bounces are handled (new address or confirmed correct)</span>
           <span>{n(done)} of {n(totals.total)}</span>
         </div>
         <div style={{ height: 8, background: "#eef0f3", borderRadius: 6, overflow: "hidden" }}>
@@ -331,11 +332,25 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
     fields[r.field] = form.email;
     if (r.field !== "ad_email") fields.ad_email = form.ad_email;
     if (!clean(form.email)) return onError("Type or pick the new email address first, or use \"No working address\".");
+    if (r.stage === "open" && clean(form.email).toLowerCase() === r.bounced_email) return onError("That is the same address that bounced. If you checked and it is correct, use \"This address is correct: keep it\".");
     setSaving(true);
     try {
       const j = await post("save", { school_id: r.school_id, field: r.field, bounced: r.bounced_email, how, fields });
       const shared = j.shared_email?.length ? ` Heads-up: that address is also on ${j.shared_email.map((s) => `${s.name} (${s.city}, ${s.state})`).join("; ")}.` : "";
       await onSaved(`Saved ${r.school}. ${j.lifted_flag ? "Its Needs Review flag was lifted, so it can be re-sent. " : ""}Changed: ${j.changed.join(", ")}.${shared}`);
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function keepIt() {
+    if (!window.confirm(`Keep ${r.bounced_email} on ${r.school}? Only do this if you checked that it is the right address (athletics site, a phone call). The bounce will be marked confirmed.`)) return;
+    setSaving(true);
+    try {
+      await post("confirm_same", { school_id: r.school_id, field: r.field, bounced: r.bounced_email });
+      await onSaved(`Kept ${r.bounced_email} on ${r.school} and marked the bounce as checked and correct. That address will still be skipped by email sends, so reach this coach by phone or text, or ask the school's tech staff to allow our email.`);
     } catch (e) {
       onError(e.message);
     } finally {
@@ -456,6 +471,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                     </select>
                   </label>
                   <button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving..." : "Save the correction"}</button>
+                  {r.stage === "open" && <button type="button" className="btn btn-sm" disabled={saving} onClick={keepIt}>This address is correct: keep it</button>}
                   {r.stage === "open" && <button type="button" className="btn btn-danger btn-sm" disabled={saving} onClick={removeIt}>No working address: remove it</button>}
                 </div>
                 <div style={{ fontSize: 12, color: "#697386", marginTop: 6 }}>
