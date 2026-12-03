@@ -107,9 +107,13 @@ export async function POST(req) {
         const { error } = await admin.from("schools").update(patch).eq("id", school.id);
         if (error) throw error;
         changed = Object.keys(patch);
-      } else if (r.kind === "left") {
+      } else if (r.kind === "left" || r.kind === "nofootball") {
         const bits = [r.proposed?.new_coach_name, r.proposed?.new_coach_email].filter(Boolean).join(" ");
-        const note = `Coach says they are no longer the head coach (check-in reply)${bits ? `; new coach: ${bits}` : ""}${r.note ? `; note: ${r.note}` : ""}`.slice(0, 500);
+        const note = (
+          r.kind === "nofootball"
+            ? `Says there is no football program this season (reply to the Ask-the-AD email)${r.note ? `; note: ${r.note}` : ""}`
+            : `Coach says they are no longer the head coach (check-in reply)${bits ? `; new coach: ${bits}` : ""}${r.note ? `; note: ${r.note}` : ""}`
+        ).slice(0, 500);
         const { error } = await admin
           .from("schools")
           .update({ needs_review: true, needs_review_note: note, needs_review_marked_at: now, needs_review_marked_by: auth.user.id })
