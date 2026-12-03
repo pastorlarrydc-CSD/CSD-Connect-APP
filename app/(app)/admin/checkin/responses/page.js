@@ -20,7 +20,7 @@ const LABEL = {
   new_coach_email: "New coach email",
 };
 const APPLY_FIELDS = ["hc_first_name", "hc_last_name", "hc_email", "hc_cell", "ad_name", "ad_email"];
-const KIND = { confirm: "Says it's right", update: "Sent an update", left: "No longer the coach", sheets: "Sent class sheets" };
+const KIND = { confirm: "Says it's right", update: "Sent an update", left: "No longer the coach", sheets: "Sent class sheets", nofootball: "Says no football this season" };
 
 export default function CheckinResponsesPage() {
   const supabase = getSupabaseBrowserClient();
@@ -109,7 +109,7 @@ export default function CheckinResponsesPage() {
               <span className="badge">{KIND[r.kind] || r.kind}</span>
             </div>
             <div style={{ fontSize: 12.5, color: "#697386", margin: "4px 0 8px" }}>
-              {String(r.created_at).slice(0, 16).replace("T", " ")} · emailed to {r.sent_to}{r.submitter_name ? ` · from ${r.submitter_name}` : ""}
+              {String(r.created_at).slice(0, 16).replace("T", " ")} · emailed to {r.sent_to}{r.submitter_name ? ` · from ${r.submitter_name}` : ""}{r.proposed?.submitted_by ? ` · answered as ${r.proposed.submitted_by === "coach" ? "the head coach" : "the AD / school staff"}` : ""}
             </div>
             {r.kind === "update" && (
               <table style={{ fontSize: 14, borderCollapse: "collapse", marginBottom: 8 }}>
@@ -134,6 +134,11 @@ export default function CheckinResponsesPage() {
               <div style={{ fontSize: 14, marginBottom: 8 }}>
                 {r.proposed?.new_coach_name || r.proposed?.new_coach_email ? <>New coach: <strong>{[r.proposed.new_coach_name, r.proposed.new_coach_email].filter(Boolean).join(" · ")}</strong></> : "No replacement named."}
                 <div style={{ color: "#697386", fontSize: 12.5 }}>Apply flags the school Needs Review with this note. It does not change the coach on file.</div>
+              </div>
+            )}
+            {r.kind === "nofootball" && (
+              <div style={{ fontSize: 14, marginBottom: 8 }}>
+                <div style={{ color: "#697386", fontSize: 12.5 }}>Apply flags the school Needs Review with this note. You decide whether to close it as "no football program".</div>
               </div>
             )}
             {r.kind === "sheets" && (
