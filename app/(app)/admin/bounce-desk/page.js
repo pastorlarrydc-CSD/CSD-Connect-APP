@@ -6,6 +6,9 @@
 //     asks Resend for anything the webhook missed) plus the bounces logged by Bounce Intake.
 //   * Each bounce shows WHY it bounced in plain English, and a "Fix" panel with ranked replacement
 //     addresses, a mail-server check, ready-made searches, and an edit form.
+//   * "Ask the AD": when a coach uses a personal email, the school's athletic director can tell us who
+//     the coach is and which email to use. The button queues a short email to the AD (it sends nothing
+//     by itself); the AD's one-minute answer comes back onto the row, ready to use.
 //   * A fixed address moves along: Open -> Fixed -> Queued -> Re-sent. Queueing sends nothing; real
 //     sending still happens from Check-in Emails, in small batches.
 //
@@ -29,6 +32,7 @@ const HOW = [
   ["found", "Found it on a school page"],
   ["confirmed", "Confirmed by phone or by the coach"],
   ["guess", "Pattern guess (not confirmed)"],
+  ["ad_reply", "Told to us by the AD or the coach (Ask-the-AD reply)"],
   ["other", "Typed in by hand"],
 ];
 
@@ -54,6 +58,8 @@ export default function BounceDeskPage() {
   const [stage, setStage] = useState("open");
   const [source, setSource] = useState("checkin");
   const [sort, setSort] = useState("recent");
+  const [askF, setAskF] = useState("all");
+  const [bulk, setBulk] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -84,7 +90,7 @@ export default function BounceDeskPage() {
     setLoading(true);
     setError("");
     try {
-      const qs = new URLSearchParams({ source, stage, state, q: qLive, sort });
+      const qs = new URLSearchParams({ source, stage, state, q: qLive, sort, ask: askF });
       const res = await authedFetch(`/api/admin/bounce-desk?${qs.toString()}`);
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Could not load the list.");
@@ -94,7 +100,7 @@ export default function BounceDeskPage() {
     } finally {
       setLoading(false);
     }
-  }, [authedFetch, source, stage, state, qLive, sort]);
+  }, [authedFetch, source, stage, state, qLive, sort, askF]);
 
   useEffect(() => {
     if (canReview) load();
@@ -135,6 +141,31 @@ export default function BounceDeskPage() {
       if (!res.ok) throw new Error(j.error || "Could not queue them.");
       setNotice(`Queued ${n(j.queued)} corrected ${j.queued === 1 ? "address" : "addresses"} in "${j.campaign_name}" (${j.test_mode ? "test mode" : "LIVE"}). Nothing was sent. Go to Check-in Emails to send them in a small batch.`);
       await load();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  // Ask the ADs about every open head-coach row on screen. First a dry run that only counts.
+  async function askBulk(dryRun) {
+    const items = (data?.rows || []).filter((r) => r.stage === "open" && r.field === "hc_email").map((r) => ({ school_id: r.school_id, bounced: r.bounced_email }));
+    if (!items.length) return setError("No open head-coach rows on screen. Set Stage to Open first.");
+    setBusy("bulk");
+    setError("");
+    setNotice("");
+    try {
+      const j = await post("ask_ad_bulk", { items, dry_run: dryRun });
+      if (dryRun) {
+        setBulk(j);
+      } else {
+        setBulk(null);
+        setNotice(
+          `Queued ${n(j.queued)} email${j.queued === 1 ? "" : "s"} to athletic directors in "${j.campaign_name}" (${j.test_mode ? "TEST MODE: nothing goes to a real AD yet" : "LIVE"})${j.reminders ? `, including ${n(j.reminders)} reminder${j.reminders === 1 ? "" : "s"}` : ""}. Nothing was sent. Open Check-in Emails to preview and send them in a small batch.`
+        );
+        await load();
+      }
     } catch (e) {
       setError(e.message);
     } finally {
@@ -207,6 +238,54 @@ export default function BounceDeskPage() {
         </div>
       </div>
 
+      {(() => {
+        const ac = data?.ask_counts || { none: 0, queued: 0, waiting: 0, answered: 0 };
+        const chips = [
+          ["answered", `AD answered (${n(ac.answered)})`, "#1e7145"],
+          ["waiting", `Asked, waiting (${n(ac.waiting)})`, "#8a6a12"],
+          ["queued", `Queued to send (${n(ac.queued)})`, "#1c5fb3"],
+          ["none", `Not asked yet (${n(ac.none)})`, "#5b6b86"],
+        ];
+        return (
+          <div className="card" style={{ padding: 12, marginBottom: 12 }}>
+            <div style={{ fontSize: 13, marginBottom: 6 }}>
+              <strong>Ask the AD.</strong> Many coaches use a personal email that bounces. The athletic director usually knows the coach and the email they check. One tap queues a short email to the AD (nothing is sent from here), and the answer lands on the row, ready to use.
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              {chips.map(([k, label, color]) => (
+                <button key={k} type="button" className="btn btn-sm" onClick={() => { setAskF(askF === k ? "all" : k); setStage("open"); }} style={askF === k ? { outline: `2px solid ${color}` } : {}}>
+                  <span style={{ color }}>{label}</span>
+                </button>
+              ))}
+              <button type="button" className="btn btn-sm btn-primary" disabled={!!busy} onClick={() => askBulk(true)}>{busy === "bulk" ? "Checking..." : "Ask the ADs for the open rows shown"}</button>
+            </div>
+            {bulk && (
+              <div style={{ marginTop: 10, fontSize: 13 }}>
+                <div>
+                  <strong>{n(bulk.eligible.length)}</strong> AD email{bulk.eligible.length === 1 ? "" : "s"} can be queued{bulk.eligible.some((e) => e.reminder) ? ` (${n(bulk.eligible.filter((e) => e.reminder).length)} of them reminders)` : ""}. <strong>{n(bulk.skipped.length)}</strong> skipped.
+                </div>
+                {bulk.eligible.length > 0 && (
+                  <div style={{ margin: "6px 0", color: "#3c4658" }}>
+                    {bulk.eligible.slice(0, 40).map((e) => `${e.school} → ${e.ad_email}`).join("; ")}
+                    {bulk.eligible.length > 40 ? `; and ${n(bulk.eligible.length - 40)} more` : ""}
+                  </div>
+                )}
+                {bulk.skipped.length > 0 && (
+                  <details style={{ margin: "6px 0" }}>
+                    <summary style={{ cursor: "pointer" }}>Why {n(bulk.skipped.length)} were skipped</summary>
+                    <div style={{ color: "#697386" }}>{bulk.skipped.slice(0, 80).map((e) => <div key={e.school_id}>{e.school}: {e.why}</div>)}</div>
+                  </details>
+                )}
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {bulk.eligible.length > 0 && <button type="button" className="btn btn-sm btn-primary" disabled={!!busy} onClick={() => askBulk(false)}>Queue {n(bulk.eligible.length)} (sends nothing)</button>}
+                  <button type="button" className="btn btn-sm" onClick={() => setBulk(null)}>Never mind</button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {(data?.ready_campaigns || []).map((c) => (
         <div key={c.campaign_id} className="notice" style={{ marginBottom: 12, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <span><strong>{n(c.n)}</strong> corrected {c.n === 1 ? "address is" : "addresses are"} ready to put back in line for the check-in email.</span>
@@ -254,6 +333,16 @@ export default function BounceDeskPage() {
             <option value="school_desc">School Z to A</option>
             <option value="state">State, then school A to Z</option>
             <option value="coach">Coach last name A to Z</option>
+          </select>
+        </div>
+        <div className="field">
+          <label>AD asked?</label>
+          <select value={askF} onChange={(e) => setAskF(e.target.value)}>
+            <option value="all">All</option>
+            <option value="none">Not asked yet</option>
+            <option value="queued">Queued to send</option>
+            <option value="waiting">Asked, waiting</option>
+            <option value="answered">AD answered</option>
           </select>
         </div>
         <div className="field">
@@ -358,6 +447,49 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
     }
   }
 
+  const ask = r.ask || null;
+  const answered = ask && ask.answer && ask.answer.status === "pending" ? ask.answer : null;
+  const sentDays = ask && ask.sent_at ? Math.floor((Date.now() - Date.parse(ask.sent_at)) / 86400000) : null;
+
+  async function askAd(isReminder) {
+    setSaving(true);
+    try {
+      const j = await post("ask_ad", { school_id: r.school_id, bounced: r.bounced_email });
+      await onSaved(
+        `Queued ${isReminder ? "a reminder" : "the email"} to ${r.ad_name || "the AD"} (${r.ad_email}) for ${r.school} in "${j.campaign_name}" (${j.test_mode ? "TEST MODE: nothing goes to a real AD yet" : "LIVE"}). Nothing was sent. Open Check-in Emails to preview and send it.`
+      );
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function useAnswer() {
+    const p = answered?.proposed || {};
+    setForm((f) => ({
+      ...f,
+      email: p.hc_email || f.email,
+      hc_first_name: p.hc_first_name || f.hc_first_name,
+      hc_last_name: p.hc_last_name || f.hc_last_name,
+      hc_cell: p.hc_cell || f.hc_cell,
+    }));
+    setHow("ad_reply");
+  }
+
+  async function closeNoFootball() {
+    if (!window.confirm(`Mark ${r.school} closed as "no football program"? It stays in the database (not deleted) and leaves the lists.`)) return;
+    setSaving(true);
+    try {
+      await post("close_school", { school_id: r.school_id, category: "football_discontinued", reason: "No Football Program" });
+      await onSaved(`Closed ${r.school} as no football program.`);
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function keepIt() {
     if (!window.confirm(`Keep ${r.bounced_email} on ${r.school}? Only do this if you checked that it is the right address (athletics site, a phone call). The bounce will be marked confirmed.`)) return;
     setSaving(true);
@@ -396,6 +528,13 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
             {r.stage !== "open" && <> → <strong>{r.current_email}</strong></>}
           </div>
         </div>
+        {answered ? (
+          <Chip text="AD answered" fg="#fff" bg="#1e7145" />
+        ) : ask && (ask.status === "queued" || ask.status === "sending") ? (
+          <Chip text="AD email queued" fg="#1c5fb3" bg="#e6eefb" />
+        ) : ask && ask.status === "sent" ? (
+          <Chip text={`AD asked ${when(ask.sent_at)}`} fg="#8a6a12" bg="#fdf0d5" />
+        ) : null}
         <Chip text={r.reason.headline} fg="#3c4658" bg="#eef0f3" />
         <Chip text={stg.label} fg="#fff" bg={stg.color} />
         <span style={{ fontSize: 12, color: "#697386", minWidth: 44 }}>{when(r.when)}</span>
@@ -421,6 +560,61 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                 </div>
                 {info.insight && <div style={{ marginTop: 4, color: "#1c4f8f" }}>{info.insight}</div>}
               </div>
+
+              {r.field === "hc_email" && r.stage === "open" && (
+                <div style={{ border: "1px solid #dfe7f3", background: "#f6f9fe", borderRadius: 10, padding: 12 }}>
+                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>Ask the athletic director</div>
+                  {answered && answered.kind === "update" && (
+                    <div style={{ fontSize: 13 }}>
+                      <div style={{ color: "#1e7145", fontWeight: 700 }}>
+                        {answered.proposed?.submitted_by === "coach" ? "The head coach" : answered.name || "The AD or school staff"} answered {when(answered.at)}:
+                      </div>
+                      <div style={{ margin: "4px 0" }}>
+                        <strong>{[answered.proposed?.hc_first_name || r.hc_first_name, answered.proposed?.hc_last_name || r.hc_last_name].filter(Boolean).join(" ")}</strong> · {answered.proposed?.hc_email}
+                        {answered.proposed?.hc_cell ? ` · cell ${answered.proposed.hc_cell}` : ""}
+                      </div>
+                      {answered.note && <div style={{ color: "#3c4658" }}>"{answered.note}"</div>}
+                      <button type="button" className="btn btn-sm btn-primary" style={{ marginTop: 6 }} onClick={useAnswer}>Use their answer (then Save below)</button>
+                    </div>
+                  )}
+                  {answered && answered.kind === "nofootball" && (
+                    <div style={{ fontSize: 13 }}>
+                      <div style={{ color: "#8a6a12", fontWeight: 700 }}>{answered.name || "The AD or school staff"} says there is no football program this season.</div>
+                      {answered.note && <div style={{ color: "#3c4658", margin: "4px 0" }}>"{answered.note}"</div>}
+                      <button type="button" className="btn btn-sm btn-danger" disabled={saving} style={{ marginTop: 6 }} onClick={closeNoFootball}>Close this school: no football program</button>
+                    </div>
+                  )}
+                  {!answered && !r.ad_email && <div style={{ fontSize: 13, color: "#697386" }}>No athletic director email on file for this school. Try the searches below.</div>}
+                  {!answered && r.ad_email && (!ask || ["bounced", "failed", "skipped"].includes(ask.status)) && (
+                    <div style={{ fontSize: 13 }}>
+                      {ask && ask.status === "bounced" ? (
+                        <div style={{ color: "#93261e" }}>The email to {r.ad_email} bounced too. Find the AD's current address, or call the school office.</div>
+                      ) : (
+                        <>
+                          <div style={{ color: "#3c4658", marginBottom: 6 }}>
+                            {r.ad_name || "The athletic director"} ({r.ad_email}) can tell us who the coach is and which email to use. This queues a short email; nothing is sent from here.
+                          </div>
+                          <button type="button" className="btn btn-sm btn-primary" disabled={saving} onClick={() => askAd(false)}>Ask {r.ad_name || "the AD"}</button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {!answered && ask && (ask.status === "queued" || ask.status === "sending") && (
+                    <div style={{ fontSize: 13, color: "#3c4658" }}>
+                      Queued to {ask.to}. It goes out when you send it from <Link href="/admin/checkin" style={{ color: "#1c4f8f" }}>Check-in Emails</Link> (the "AD handoff - Bounce Desk" campaign; in test mode only you get a copy).
+                    </div>
+                  )}
+                  {!answered && ask && ask.status === "sent" && (
+                    <div style={{ fontSize: 13, color: "#3c4658" }}>
+                      Sent to {ask.to}{sentDays != null ? `, ${sentDays} day${sentDays === 1 ? "" : "s"} ago` : ""}. No answer yet.
+                      {sentDays != null && sentDays >= 4 && !ask.reminded && (
+                        <div><button type="button" className="btn btn-sm" disabled={saving} style={{ marginTop: 6 }} onClick={() => askAd(true)}>Queue a reminder</button></div>
+                      )}
+                      {ask.reminded && sentDays != null && sentDays >= 4 && <div style={{ color: "#8a6a12" }}>A reminder already went out. A phone call to the school office is the next step.</div>}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Best guesses {info.domain_staff_count > 0 && <span style={{ fontWeight: 500, color: "#697386" }}>(learned from {n(info.domain_staff_count)} other staff on {r.domain})</span>}</div>
