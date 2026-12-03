@@ -6,13 +6,13 @@
 // school record -- it lands in checkin_responses for a reviewer to Apply or Dismiss.
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
-import { validEmail, SHEET_YEARS } from "@/lib/checkin";
+import { validEmail, SHEET_YEARS, isAdAsk } from "@/lib/checkin";
 
 const MAX = 200;
 const MAX_NOTE = 800;
 const MAX_RESPONSES_PER_SEND = 5;
 const MIN_FILL_TIME_MS = 2500;
-const KINDS = ["confirm", "update", "left", "sheets"];
+const KINDS = ["confirm", "update", "left", "sheets", "nofootball"];
 const MAX_LINK = 500;
 
 const s = (v, n = MAX) => (typeof v === "string" ? v.trim().slice(0, n) : "");
@@ -56,7 +56,7 @@ export async function POST(req, { params }) {
 
     const kind = String(body.kind || "");
     if (!KINDS.includes(kind)) return NextResponse.json({ error: "Pick one of the options." }, { status: 400 });
-    if (kind === "update" || kind === "left") {
+    if (kind === "update" || kind === "left" || kind === "nofootball") {
       const t = Number(body.t);
       if (Number.isFinite(t) && Date.now() - t < MIN_FILL_TIME_MS) {
         return NextResponse.json({ error: "That was quick -- please take a moment and try again." }, { status: 429 });
@@ -73,6 +73,8 @@ export async function POST(req, { params }) {
     const textFields = ["hc_first_name", "hc_last_name", "hc_cell", "ad_name", "new_coach_name"];
     const emailFields = ["hc_email", "ad_email", "new_coach_email"];
     for (const f of textFields) if (s(p[f])) proposed[f] = s(p[f]);
+    // Who filled in the form (the AD's email can be forwarded to the coach, who answers for themselves).
+    if (p.submitted_by === "ad" || p.submitted_by === "coach") proposed.submitted_by = p.submitted_by;
     for (const f of emailFields) {
       const v = s(p[f]);
       if (!v) continue;
@@ -94,6 +96,18 @@ export async function POST(req, { params }) {
     }
     if (kind === "update" && Object.keys(proposed).length === 0 && !s(body.note, MAX_NOTE)) {
       return NextResponse.json({ error: "Tell us what to change." }, { status: 400 });
+    }
+    // The "Ask the AD" version: the one thing we need is a working head-coach email, and it can't be
+    // the address that just bounced.
+    if (isAdAsk(send.snapshot) && kind === "update") {
+      if (!proposed.hc_email) return NextResponse.json({ error: "Please enter the head coach's email address." }, { status: 400 });
+      const dead = String(send.snapshot.bounced_email || "").toLowerCase();
+      if (dead && proposed.hc_email === dead) {
+        return NextResponse.json({ error: "That is the address that didn't work. Is there another email the coach checks?" }, { status: 400 });
+      }
+    }
+    if (kind === "nofootball") {
+      for (const k of Object.keys(proposed)) if (k !== "submitted_by") delete proposed[k];
     }
 
     const { error } = await admin.from("checkin_responses").insert({
