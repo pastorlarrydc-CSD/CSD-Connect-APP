@@ -10,6 +10,9 @@
 //
 // Texts are sent by hand from Larry's own phone or computer (no texting service): "Text it" opens
 // the messaging app with the number and message filled in, and Copy buttons are the fallback.
+// FOLLOW THE COACH: on a departed coach's card, "Where is he now?" looks through the database for the
+// same man at another school (and can run a web check), then one click moves his cell to that school
+// and clears it from the old one. The "Found where he went" tab lists every match worth acting on.
 // Data comes from /api/admin/text-outreach. The page remembers its tab, filters and scroll spot
 // (lib/rememberPlace.js) so leaving and coming back lands on the same card.
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -21,6 +24,7 @@ import { readPlace, writePlace, clearPlace, captureScrollAnchor, restoreScrollAn
 const PLACE_KEY = "text-outreach";
 const PAGE_SIZE = 25;
 const TABS = [
+  { key: "found", label: "Found where he went" },
   { key: "to_text", label: "To text" },
   { key: "waiting", label: "Waiting for reply" },
   { key: "replied", label: "Replied: save details" },
@@ -65,7 +69,7 @@ function joinList(list) {
 }
 
 // The message Larry sends. Short, one question, with an easy way out.
-function buildMessage(item) {
+function buildMessage(item, trace) {
   const lasts =
     item.type === "duplicate"
       ? Array.from(new Set(item.targets.map((t) => t.last).filter(Boolean)))
@@ -81,11 +85,21 @@ function buildMessage(item) {
     const was = joinList(item.targets.map(schoolLabel));
     return `${intro} I have this number for you at ${now}, and earlier at ${was}. Are you at ${now} now? Who is the head football coach at ${was} now, and what is their best cell number? Thank you!${stop}`;
   }
-  return `${intro} I have this number for the head football coach at ${joinList(item.targets.map(schoolLabel))}. Who is the head coach there now, and what is the best cell number for them? Thank you!${stop}`;
+  // A departed coach: this number is HIS, so ask about him first, then about his old job.
+  const old = joinList(item.targets.map(schoolLabel));
+  const best = trace && trace.candidates && trace.candidates.find((c) => c.level === "strong" || c.level === "likely");
+  if (best) {
+    return `${intro} I have this number for you from when you coached at ${old}. I see a coach with your name at ${schoolLabel(best)}. Are you the head football coach there now, and is this still your best cell number? Also, who is the head coach at ${item.targets[0].name} now, with their best cell? Thank you!${stop}`;
+  }
+  return `${intro} I have this number for you from when you were head football coach at ${old}. Are you coaching now, and at which school? Is this still your best cell number? Also, who is the head coach at ${item.targets[0].name} now, and what is the best cell for them? Thank you!${stop}`;
 }
 
 function whyLine(item) {
-  if (item.type === "duplicate") return `Listed as the head coach's cell at ${item.targets.length} schools. One coach can't be head coach at all of them, so at least one record is out of date.`;
+  if (item.type === "duplicate") {
+    const lasts = Array.from(new Set(item.targets.map((t) => String(t.last || "").trim().toLowerCase()).filter(Boolean)));
+    const same = lasts.length === 1 && item.targets.length > 1;
+    return `Listed as the head coach's cell at ${item.targets.length} schools. ${same ? "The coach on file has the same last name at each, so he may really coach both (a co-op); if so use \"Number is right\"." : "One coach can't be head coach at all of them, so at least one record is out of date."}`;
+  }
   if (item.type === "moved") {
     const who = item.targets[0]?.departed_name || "The old coach";
     return `${who} was head coach at ${item.targets.map((t) => t.name).join(", ")}. The same number is now live at ${item.context.map((c) => c.name).join(", ")}, so they probably moved there.`;
@@ -94,8 +108,220 @@ function whyLine(item) {
   return `${t?.departed_name || "The old coach"} was the head coach here, and this was their cell.${t?.cell_never_changed ? " It is still the cell on file for the current coach, so it is probably out of date." : ""}`;
 }
 
-function PhoneCard({ item, stage, draft, forms, busy, errorMap, copied, onDraft, onCopy, onStatus, onForm, onSave, formOpen, onToggleForm }) {
-  const msg = draft ?? buildMessage(item);
+
+const LEVEL_STYLE = {
+  strong: { label: "Strong match", color: "#1e7145" },
+  likely: { label: "Likely", color: "#2f5fa8" },
+  possible: { label: "Possible", color: "#8a6100" },
+};
+const isGood = (c) => c && (c.level === "strong" || c.level === "likely");
+const topGood = (trace) => (trace && trace.candidates ? trace.candidates.find(isGood) || null : null);
+const bulkEligible = (item, trace) => {
+  const c = topGood(trace);
+  return Boolean(c && c.level === "strong" && c.unique && c.same_state && !c.has_other_cell && item.type === "departed" && !item.all_saved);
+};
+
+// "Where is he now?" -- the Follow-the-coach panel on a card.
+function TracePanel({ item, trace, traceBusy, web, webBusy, busy, onTrace, onWeb, onFollow, onNotHim, onClearStale, onSearch }) {
+  const [clearOld, setClearOld] = useState(true);
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState(null);
+  const [searching, setSearching] = useState(false);
+  if (item.followed_to) {
+    return (
+      <div style={{ marginTop: 8, fontSize: 12.5, color: "#1e7145", fontWeight: 600 }}>
+        ✓ Cell moved with the coach to {item.followed_to.name} ({item.followed_to.city}, {item.followed_to.state}).
+      </div>
+    );
+  }
+  if (item.all_saved) return null;
+  const dep = trace && trace.departed;
+  const stillOnOld = dep ? dep.cell_still_on_old : true;
+  const moveButton = (c, key) => {
+    const bKey = `follow-${item.phone}|${c.id}`;
+    const replacing = c.cell_on_file && String(c.cell_on_file).replace(/\D/g, "").slice(-10) !== item.phone && String(c.cell_on_file).replace(/\D/g, "").length >= 10;
+    return (
+      <button
+        key={key}
+        type="button"
+        className={`btn btn-sm ${replacing ? "" : "btn-primary"}`}
+        style={replacing ? { background: "#fff4e0", borderColor: "#e0a33a", color: "#8a6100" } : undefined}
+        disabled={Boolean(busy[bKey])}
+        onClick={() => onFollow(item, c, { clear_old: clearOld && stillOnOld, overwrite: Boolean(replacing) })}
+      >
+        {busy[bKey] ? "Moving…" : replacing ? `Replace their cell (${fmtCell(c.cell_on_file)}) and move` : "Move his cell to this school"}
+      </button>
+    );
+  };
+  const oldName = dep ? dep.school : item.targets[0]?.name;
+  return (
+    <div style={{ marginTop: 10, padding: "8px 10px", background: "#f2f7f4", border: "1px solid #cfe3d6", borderRadius: 8 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <strong style={{ fontSize: 13 }}>Follow the coach</strong>
+        {item.type === "moved" && (
+          <span style={{ fontSize: 12.5, color: "#697386" }}>
+            This number is already live at {joinList(item.context.map((c) => c.name))}. The old school just needs the number cleared.
+          </span>
+        )}
+        {item.type !== "moved" && (
+          <>
+            <button type="button" className="btn btn-sm btn-primary" disabled={traceBusy} onClick={() => onTrace(item)}>
+              {traceBusy ? "Looking…" : trace ? "Look again" : "Where is he now?"}
+            </button>
+            <button type="button" className="btn btn-sm" disabled={webBusy} onClick={() => onWeb(item)} title="Searches the web and reads the results. Takes about 15 seconds.">
+              {webBusy ? "Checking the web…" : "Check the web"}
+            </button>
+          </>
+        )}
+      </div>
+
+      {item.type === "moved" &&
+        item.targets.map((t) => {
+          const bKey = `stale-${item.phone}|${t.id}`;
+          return (
+            <div key={t.id} style={{ marginTop: 6, fontSize: 12.5 }}>
+              <button type="button" className="btn btn-sm btn-primary" disabled={Boolean(busy[bKey])} onClick={() => onClearStale(item, t)}>
+                {busy[bKey] ? "Clearing…" : `Clear this cell from ${t.name}`}
+              </button>{" "}
+              <span style={{ color: "#697386" }}>He is at {item.context[0]?.name} now, so {t.name} loses his number and goes back to needing its own coach's cell.</span>
+            </div>
+          );
+        })}
+
+      {trace && !dep && <div style={{ fontSize: 12.5, color: "#697386", marginTop: 6 }}>No departed-coach record was found for this number.</div>}
+      {trace && dep && (
+        <div style={{ marginTop: 6 }}>
+          <div style={{ fontSize: 12.5, color: "#697386" }}>
+            Looking for <strong>{[dep.first, dep.last].filter(Boolean).join(" ")}</strong>, head coach at {dep.school} until {dep.turnover_at ? String(dep.turnover_at).slice(0, 10) : "recently"}. {dep.school} now has {[dep.current_first, dep.current_last].filter(Boolean).join(" ") || "no coach"} on file
+            {stillOnOld ? ", with HIS number still on that record." : "."}
+          </div>
+          {trace.candidates.length === 0 && (
+            <div style={{ fontSize: 12.5, marginTop: 4 }}>Nobody with that name is head coach at any other school in the database. Try "Check the web", or text him.</div>
+          )}
+          {trace.candidates.map((c) => {
+            const st = LEVEL_STYLE[c.level] || LEVEL_STYLE.possible;
+            return (
+              <div key={c.id} style={{ marginTop: 6, padding: "6px 8px", background: "#fff", border: "1px solid #dde1e7", borderRadius: 7 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: 13 }}>
+                    {c.first} {c.last}
+                  </strong>
+                  <span style={{ fontSize: 13 }}>
+                    at {c.name} ({c.city}, {c.state})
+                  </span>
+                  <Link href={`/schools/${c.id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12 }}>
+                    Open profile
+                  </Link>
+                  <span className="badge" style={{ color: st.color, background: `${st.color}1a`, fontWeight: 600 }}>
+                    {st.label}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: "#697386" }}>Cell on file there: {c.cell_on_file ? fmtCell(c.cell_on_file) : "(none)"}</div>
+                <ul style={{ margin: "4px 0 4px 18px", padding: 0, fontSize: 12, color: "#444" }}>
+                  {c.reasons.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                  {c.warnings.map((w) => (
+                    <li key={w} style={{ color: "#8a6100" }}>
+                      {w}
+                    </li>
+                  ))}
+                </ul>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  {moveButton(c, `m-${c.id}`)}
+                  <button type="button" className="btn btn-sm" disabled={Boolean(busy[`nothim-${item.phone}|${c.id}`])} onClick={() => onNotHim(item, c)}>
+                    Not him
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          {trace.candidates.length > 0 && stillOnOld && (
+            <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, marginTop: 6 }}>
+              <input type="checkbox" checked={clearOld} onChange={(e) => setClearOld(e.target.checked)} />
+              Also clear his number from {oldName} (it is the wrong coach's cell there now)
+            </label>
+          )}
+        </div>
+      )}
+
+      {web && (
+        <div style={{ marginTop: 8, padding: "6px 8px", background: "#fff", border: "1px solid #dde1e7", borderRadius: 7, fontSize: 12.5 }}>
+          <strong>Web check:</strong>{" "}
+          {!web.found ? (
+            <span>{web.evidence || "Nothing clear found."} Nothing was changed.</span>
+          ) : (
+            <>
+              <span>
+                {web.school_name} ({web.city}, {web.state}) · confidence {web.confidence}.
+              </span>{" "}
+              <span style={{ color: "#444" }}>{web.evidence}</span>{" "}
+              {web.source_url && (
+                <a href={web.source_url} target="_blank" rel="noopener noreferrer">
+                  Source
+                </a>
+              )}
+              {web.matches && web.matches.length > 0 ? (
+                web.matches.map((m) => (
+                  <div key={m.id} style={{ marginTop: 4 }}>
+                    In your database: <strong>{m.name}</strong> ({m.city}, {m.state}) · coach on file {[m.first, m.last].filter(Boolean).join(" ") || "(none)"} · cell {m.cell_on_file ? fmtCell(m.cell_on_file) : "(none)"}{" "}
+                    {moveButton(m, `w-${m.id}`)}
+                  </div>
+                ))
+              ) : (
+                <div style={{ marginTop: 4, color: "#697386" }}>That school was not found in your database by name. Use the search below.</div>
+              )}
+            </>
+          )}
+          <div style={{ color: "#697386", marginTop: 4 }}>The web check is a lead, not proof. Confirm it with the source or a text before you move the cell.</div>
+        </div>
+      )}
+
+      {item.type !== "moved" && (
+        <div style={{ marginTop: 8 }}>
+          <div style={{ fontSize: 12, color: "#697386", marginBottom: 4 }}>He told you a school? Search for it and move his cell there:</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="School name"
+              aria-label="Search for the school he coaches at now"
+              style={{ border: "1px solid #dde1e7", borderRadius: 7, padding: "5px 8px", width: 200 }}
+            />
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={searching || q.trim().length < 3}
+              onClick={async () => {
+                setSearching(true);
+                try {
+                  setFound(await onSearch(q.trim(), dep ? dep.state : item.targets[0]?.state));
+                } finally {
+                  setSearching(false);
+                }
+              }}
+            >
+              {searching ? "Searching…" : "Search"}
+            </button>
+          </div>
+          {found &&
+            (found.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: "#697386", marginTop: 4 }}>No open school found with that name in that state. Try fewer words.</div>
+            ) : (
+              found.map((m) => (
+                <div key={m.id} style={{ marginTop: 4, fontSize: 12.5 }}>
+                  <strong>{m.name}</strong> ({m.city}, {m.state}) · coach on file {[m.first, m.last].filter(Boolean).join(" ") || "(none)"} · cell {m.cell_on_file ? fmtCell(m.cell_on_file) : "(none)"} {moveButton(m, `s-${m.id}`)}
+                </div>
+              ))
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PhoneCard({ item, stage, trace, traceBusy, web, webBusy, onTrace, onWeb, onFollow, onNotHim, onClearStale, onSearch, draft, forms, busy, errorMap, copied, onDraft, onCopy, onStatus, onForm, onSave, formOpen, onToggleForm }) {
+  const msg = draft ?? buildMessage(item, trace);
   const smsHref = `sms:+1${item.phone}?body=${encodeURIComponent(msg)}`;
   const isBusy = Boolean(busy[item.key]);
   const statusLabel = { texted: "Texted", replied: "Replied", no_answer: "No answer", wrong_number: "Wrong number", skip: "Skipped" }[item.status] || "";
@@ -139,6 +365,23 @@ function PhoneCard({ item, stage, draft, forms, busy, errorMap, copied, onDraft,
           Now live at: <strong>{c.name}</strong> ({c.city}, {c.state}) · coach on file {[c.first, c.last].filter(Boolean).join(" ") || "(none)"}
         </div>
       ))}
+
+      {(item.type === "departed" || item.type === "moved") && (
+        <TracePanel
+          item={item}
+          trace={trace}
+          traceBusy={traceBusy}
+          web={web}
+          webBusy={webBusy}
+          busy={busy}
+          onTrace={onTrace}
+          onWeb={onWeb}
+          onFollow={onFollow}
+          onNotHim={onNotHim}
+          onClearStale={onClearStale}
+          onSearch={onSearch}
+        />
+      )}
 
       <div style={{ marginTop: 8 }}>
         <textarea
@@ -275,6 +518,13 @@ export default function TextOutreachPage() {
   const [copied, setCopied] = useState("");
   const [openForms, setOpenForms] = useState({});
   const [resumedNote, setResumedNote] = useState(false);
+  const [traces, setTraces] = useState({}); // phone -> { departed, candidates }
+  const [traceBusy, setTraceBusy] = useState({});
+  const [webRes, setWebRes] = useState({});
+  const [webBusy, setWebBusy] = useState({});
+  const [scan, setScan] = useState({ running: false, done: 0, total: 0, note: "" });
+  const [bulk, setBulk] = useState({ phase: "idle", data: null, error: "" });
+  const scanStop = useRef(false);
   const copyTimer = useRef(null);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
 
@@ -321,14 +571,22 @@ export default function TextOutreachPage() {
       return true;
     });
   }, [items, typeFilter, stateFilter, search]);
+  const foundItems = useMemo(() => base.filter((i) => i.type === "departed" && stageOf(i) !== "done" && topGood(traces[i.phone])), [base, traces]);
   const counts = useMemo(() => {
-    const c = { to_text: 0, waiting: 0, replied: 0, parked: 0, done: 0 };
+    const c = { found: foundItems.length, to_text: 0, waiting: 0, replied: 0, parked: 0, done: 0 };
     base.forEach((i) => {
       c[stageOf(i)] += 1;
     });
     return c;
-  }, [base]);
-  const rows = useMemo(() => base.filter((i) => stageOf(i) === tab), [base, tab]);
+  }, [base, foundItems]);
+  const rows = useMemo(() => (tab === "found" ? foundItems : base.filter((i) => stageOf(i) === tab)), [base, tab, foundItems]);
+  const bulkMoves = useMemo(
+    () =>
+      foundItems
+        .filter((i) => bulkEligible(i, traces[i.phone]))
+        .map((i) => ({ phone: i.phone, from_school_id: traces[i.phone].departed.school_id, to_school_id: topGood(traces[i.phone]).id })),
+    [foundItems, traces]
+  );
 
   const totals = useMemo(() => {
     const t = { all: items.length, texted: 0, done: 0 };
@@ -468,6 +726,168 @@ export default function TextOutreachPage() {
     }
   }
 
+
+  // ---- follow the coach ----
+  async function postJson(body) {
+    const res = await authedFetch("/api/admin/text-outreach", { method: "POST", body: JSON.stringify(body) });
+    const json = await res.json().catch(() => ({}));
+    return { res, json };
+  }
+
+  async function traceItems(phones) {
+    const { res, json } = await postJson({ action: "trace", phones });
+    if (!res.ok) throw new Error(json.error || "Could not look that up.");
+    setTraces((p) => ({ ...p, ...(json.traces || {}) }));
+  }
+
+  async function traceOne(item) {
+    setTraceBusy((p) => ({ ...p, [item.phone]: true }));
+    setErr(item.key, "");
+    try {
+      await traceItems([item.phone]);
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setTraceBusy((p) => ({ ...p, [item.phone]: false }));
+    }
+  }
+
+  async function webOne(item) {
+    setWebBusy((p) => ({ ...p, [item.phone]: true }));
+    setErr(item.key, "");
+    try {
+      const { res, json } = await postJson({ action: "trace_web", phone: item.phone });
+      if (!res.ok) throw new Error(json.error || "The web check did not work.");
+      setWebRes((p) => ({ ...p, [item.phone]: json }));
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setWebBusy((p) => ({ ...p, [item.phone]: false }));
+    }
+  }
+
+  function markFollowed(item, toSchool, savedAt) {
+    setItems((prev) =>
+      prev.map((i) =>
+        i.key !== item.key
+          ? i
+          : { ...i, status: "replied", all_saved: true, followed_to: { id: toSchool.id, name: toSchool.name, city: toSchool.city, state: toSchool.state }, targets: i.targets.map((t) => ({ ...t, saved_at: savedAt })) }
+      )
+    );
+  }
+
+  async function followCoach(item, cand, opts) {
+    const bKey = `follow-${item.phone}|${cand.id}`;
+    setBusyFlag(bKey, true);
+    setErr(item.key, "");
+    try {
+      const tr = traces[item.phone];
+      const fromId = tr && tr.departed ? tr.departed.school_id : item.targets[0].id;
+      const { res, json } = await postJson({ action: "follow", phone: item.phone, from_school_id: fromId, to_school_id: cand.id, clear_old: Boolean(opts.clear_old), overwrite: Boolean(opts.overwrite) });
+      if (!res.ok) throw new Error(json.error || "Could not move the cell.");
+      markFollowed(item, cand, json.saved_at || new Date().toISOString());
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setBusyFlag(bKey, false);
+    }
+  }
+
+  async function clearStale(item, target) {
+    const bKey = `stale-${item.phone}|${target.id}`;
+    setBusyFlag(bKey, true);
+    setErr(item.key, "");
+    try {
+      const { res, json } = await postJson({ action: "clear_stale", phone: item.phone, school_id: target.id });
+      if (!res.ok) throw new Error(json.error || "Could not clear it.");
+      const now = json.saved_at || new Date().toISOString();
+      setItems((prev) =>
+        prev.map((i) => {
+          if (i.key !== item.key) return i;
+          const targets = i.targets.map((t) => (t.id === target.id ? { ...t, saved_at: now, cell_on_file: "" } : t));
+          const ctx = i.context[0];
+          return { ...i, targets, status: i.status || "replied", all_saved: targets.every((t) => t.saved_at), followed_to: ctx ? { id: ctx.id, name: ctx.name, city: ctx.city, state: ctx.state } : i.followed_to };
+        })
+      );
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setBusyFlag(bKey, false);
+    }
+  }
+
+  async function notHim(item, cand) {
+    const bKey = `nothim-${item.phone}|${cand.id}`;
+    setBusyFlag(bKey, true);
+    try {
+      const { res, json } = await postJson({ action: "not_him", phone: item.phone, school_id: cand.id });
+      if (!res.ok) throw new Error(json.error || "Could not save that.");
+      setTraces((p) => {
+        const t = p[item.phone];
+        if (!t) return p;
+        return { ...p, [item.phone]: { ...t, candidates: t.candidates.filter((c) => c.id !== cand.id) } };
+      });
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setBusyFlag(bKey, false);
+    }
+  }
+
+  async function searchSchools(q, state) {
+    const { res, json } = await postJson({ action: "school_search", q, state });
+    if (!res.ok) return [];
+    return json.schools || [];
+  }
+
+  // Look up every departed coach that has not been looked up yet, 25 numbers at a time.
+  async function scanAll() {
+    const todo = base.filter((i) => i.type === "departed" && stageOf(i) !== "done" && !traces[i.phone]).map((i) => i.phone);
+    if (todo.length === 0) {
+      setScan({ running: false, done: 0, total: 0, note: "Everything on this list has already been looked up." });
+      return;
+    }
+    scanStop.current = false;
+    setScan({ running: true, done: 0, total: todo.length, note: "" });
+    let done = 0;
+    try {
+      for (let i = 0; i < todo.length; i += 25) {
+        if (scanStop.current) break;
+        await traceItems(todo.slice(i, i + 25));
+        done += Math.min(25, todo.length - i);
+        setScan({ running: true, done, total: todo.length, note: "" });
+      }
+      setScan({ running: false, done, total: todo.length, note: scanStop.current ? "Stopped. You can start it again any time." : "Done looking everyone up." });
+    } catch (err) {
+      setScan({ running: false, done, total: todo.length, note: `Stopped: ${err.message}` });
+    }
+  }
+
+  async function bulkPreview() {
+    setBulk({ phase: "working", data: null, error: "" });
+    try {
+      const { res, json } = await postJson({ action: "follow_bulk", moves: bulkMoves.slice(0, 60), dry_run: true });
+      if (!res.ok) throw new Error(json.error || "Could not check these.");
+      setBulk({ phase: "preview", data: json, error: "" });
+    } catch (err) {
+      setBulk({ phase: "idle", data: null, error: err.message });
+    }
+  }
+
+  async function bulkApply() {
+    const okMoves = (bulk.data?.results || []).filter((r) => r.ok).map((r) => ({ phone: r.phone, from_school_id: r.from_school_id, to_school_id: r.to_school_id }));
+    if (okMoves.length === 0) return;
+    setBulk((b) => ({ ...b, phase: "working" }));
+    try {
+      const { res, json } = await postJson({ action: "follow_bulk", moves: okMoves, dry_run: false });
+      if (!res.ok) throw new Error(json.error || "Could not apply these.");
+      setBulk({ phase: "done", data: json, error: "" });
+      await load();
+    } catch (err) {
+      setBulk({ phase: "idle", data: null, error: err.message });
+    }
+  }
+
   if (!canReview) {
     return (
       <div className="view">
@@ -540,6 +960,75 @@ export default function TextOutreachPage() {
               </button>
             ))}
           </div>
+          <div className="card" style={{ marginBottom: 12, padding: "10px 14px", background: "#f2f7f4", border: "1px solid #cfe3d6" }}>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <strong style={{ fontSize: 13.5 }}>Follow the coach</strong>
+              <span style={{ fontSize: 12.5, color: "#697386" }}>
+                Finds where each departed coach is coaching now, so his cell can go with him instead of staying on the wrong school.
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+              {!scan.running ? (
+                <button type="button" className="btn btn-sm btn-primary" onClick={scanAll}>
+                  Look up every departed coach
+                </button>
+              ) : (
+                <button type="button" className="btn btn-sm" onClick={() => (scanStop.current = true)}>
+                  Stop
+                </button>
+              )}
+              {scan.total > 0 && (
+                <span style={{ fontSize: 12.5 }}>
+                  {n(scan.done)} of {n(scan.total)} looked up
+                </span>
+              )}
+              {scan.note && <span style={{ fontSize: 12.5, color: "#697386" }}>{scan.note}</span>}
+              <span style={{ fontSize: 12.5 }}>
+                {n(foundItems.length)} found where he went · {n(bulkMoves.length)} strong matches ready to move
+              </span>
+              {bulkMoves.length > 0 && bulk.phase === "idle" && (
+                <button type="button" className="btn btn-sm" onClick={bulkPreview}>
+                  Preview the {n(Math.min(bulkMoves.length, 60))} strong matches
+                </button>
+              )}
+              {bulk.phase === "working" && <span style={{ fontSize: 12.5 }}>Working…</span>}
+            </div>
+            {bulk.error && (
+              <div className="notice danger" style={{ marginTop: 8, fontSize: 12.5 }}>
+                {bulk.error}
+              </div>
+            )}
+            {bulk.phase === "preview" && bulk.data && (
+              <div style={{ marginTop: 8, fontSize: 12.5 }}>
+                <div style={{ marginBottom: 4 }}>
+                  <strong>Preview only. Nothing has changed yet.</strong> {bulk.data.results.filter((r) => r.ok).length} can move, {bulk.data.blocked} are blocked by a safety rule.
+                </div>
+                {bulk.data.results.map((r) => (
+                  <div key={`${r.phone}-${r.to_school_id}`} style={{ padding: "2px 0", color: r.ok ? "#1e7145" : "#b3261e" }}>
+                    {fmtPhone(r.phone)}: {r.plan?.from?.name} → {r.plan?.to?.name} ({r.plan?.to?.state})
+                    {r.ok ? (r.plan.clear_on_old ? " · also clears the old school" : ` · ${r.plan.clear_old_reason || "old school left alone"}`) : ` · blocked: ${(r.errors || []).join(" ")}`}
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                  <button type="button" className="btn btn-sm btn-primary" disabled={bulk.data.results.every((r) => !r.ok)} onClick={bulkApply}>
+                    Apply the {bulk.data.results.filter((r) => r.ok).length} that can move
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => setBulk({ phase: "idle", data: null, error: "" })}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+            {bulk.phase === "done" && bulk.data && (
+              <div style={{ marginTop: 8, fontSize: 12.5, color: "#1e7145" }}>
+                Moved {bulk.data.applied} cell{bulk.data.applied === 1 ? "" : "s"}.{bulk.data.blocked > 0 ? ` ${bulk.data.blocked} were blocked and left alone.` : ""}{" "}
+                <button type="button" className="btn btn-sm" onClick={() => setBulk({ phase: "idle", data: null, error: "" })}>
+                  OK
+                </button>
+              </div>
+            )}
+          </div>
+
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
             <label style={{ fontSize: 12.5 }}>
               Type:{" "}
@@ -575,7 +1064,7 @@ export default function TextOutreachPage() {
           </div>
 
           {rows.length === 0 ? (
-            <div className="empty-state">{tab === "to_text" ? "Nothing left to text with these filters." : "Nothing here yet."}</div>
+            <div className="empty-state">{tab === "to_text" ? "Nothing left to text with these filters." : tab === "found" ? "Nothing yet. Press \"Look up every departed coach\" above and the matches will show here." : "Nothing here yet."}</div>
           ) : (
             <>
               {rows.slice(0, shown).map((item) => (
@@ -583,6 +1072,16 @@ export default function TextOutreachPage() {
                   key={item.key}
                   item={item}
                   stage={stageOf(item)}
+                  trace={traces[item.phone]}
+                  traceBusy={Boolean(traceBusy[item.phone])}
+                  web={webRes[item.phone]}
+                  webBusy={Boolean(webBusy[item.phone])}
+                  onTrace={traceOne}
+                  onWeb={webOne}
+                  onFollow={followCoach}
+                  onNotHim={notHim}
+                  onClearStale={clearStale}
+                  onSearch={searchSchools}
                   draft={drafts[item.key]}
                   forms={forms}
                   busy={busy}
