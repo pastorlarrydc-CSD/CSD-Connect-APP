@@ -33,6 +33,8 @@
 //   { action: "clear_stale", phone, school_id }  -- "Coach moved" cards: remove the number from the old school
 //        because it is live at another school.
 //   { action: "school_search", q, state }  -- find a school by name (to move a cell to a school he told you about).
+//   { action: "mark_handled", items: [{phone, school_ids, kind}] }  -- close "Looks handled" cards (max 200 per call).
+//   { action: "keep_open", phone, school_ids }  -- keep a "Looks handled" card on the To-text list.
 //   { action: "not_him", phone, school_id }  -- remember that a suggested school is a different man.
 //
 // Reviewer-only (verifier / sysadmin), admin client for the reads and writes, same bearer-token
@@ -40,7 +42,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseRouteClient } from "@/lib/supabase/routeClient";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
-import { rankCandidates, checkFollow, checkClearStale, webQuery, schoolCore, last10 as trailLast10, FOLLOW_NOTE, NOT_HIM_NOTE } from "@/lib/coachTrail";
+import { rankCandidates, checkFollow, checkClearStale, webQuery, schoolCore, classifyHandled, last10 as trailLast10, FOLLOW_NOTE, NOT_HIM_NOTE, HANDLED_NOTE, KEEP_NOTE } from "@/lib/coachTrail";
 import { searchWeb, serperLocationForState, parseModelJson, MODEL } from "@/lib/coachInfoLookup";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
@@ -357,6 +359,12 @@ export async function GET(req) {
       progressByPhone.get(r.phone).push(r);
     });
 
+    // Every cell change on record (about 3,000 rows): fixes made anywhere in the app show up here, so a card
+    // can tell by itself that its number was already dealt with (see classifyHandled in lib/coachTrail.js).
+    const cellLogs = await fetchAll((a, b) =>
+      admin.from("school_change_log").select("school_id,old_value,new_value,changed_at,source").eq("field_name", "hc_cell").order("id").range(a, b)
+    );
+
     // Group by 10-digit number.
     const groups = new Map();
     const group = (p) => {
@@ -387,6 +395,7 @@ export async function GET(req) {
       const rows = progressByPhone.get(g.phone) || [];
       const savedAt = new Map(rows.filter((r) => r.saved_at).map((r) => [r.school_id, r.saved_at]));
       const withStatus = rows.filter((r) => r.status).sort((x, y) => new Date(y.updated_at) - new Date(x.updated_at))[0] || null;
+      const keepRow = rows.find((r) => r.note === KEEP_NOTE);
       const followedRow = rows.find((r) => r.saved_at && /^followed:\d+$/.test(r.note || ""));
 
       const mk = (id, role) => {
@@ -411,8 +420,40 @@ export async function GET(req) {
       const context = type === "moved" ? curIds.filter((id) => !targetIds.includes(id)).map((id) => mk(id, "context")) : [];
       if (targets.length === 0) continue;
 
+      // Already fixed somewhere else? (duplicates are left alone: more than one school still holds the number)
+      let handled = null;
+      if (type !== "duplicate" && !targets.every((t) => t.saved_at)) {
+        handled = classifyHandled({
+          phone: g.phone,
+          targets: targets.map((t) => ({ id: t.id, cell_on_file: t.cell_on_file, turnover_at: g.dep.get(t.id)?.turnover_at || null })),
+          liveElsewhere: curIds.filter((id) => !targetIds.includes(id)),
+          logs: cellLogs,
+        });
+      }
+      const nameOf = (id) => {
+        const s = byId.get(id);
+        return s ? `${s.name} (${s.city}, ${s.state})` : "another school";
+      };
+      let autoClosed = null;
+      let looksHandled = null;
+      if (handled && handled.level === "closed") {
+        const where = nameOf(handled.school_id);
+        autoClosed = {
+          kind: handled.kind,
+          school_id: handled.school_id,
+          at: handled.at,
+          source: handled.source,
+          text: handled.kind === "entered" ? `His number was entered at ${where}.` : `The old school's cell was replaced with a different number.`,
+        };
+      } else if (handled && !keepRow) {
+        looksHandled = { kind: handled.kind, at: handled.at || null, source: handled.source || "", text: handled.text };
+      }
+
       items.push({
         key: g.phone,
+        auto_closed: autoClosed,
+        looks_handled: looksHandled,
+        keep: Boolean(keepRow),
         phone: g.phone,
         type,
         status: withStatus ? withStatus.status : null,
@@ -471,6 +512,22 @@ export async function POST(req) {
       const traces = await traceNumbers(admin, phones);
       return NextResponse.json({ ok: true, traces });
     }
+    if (body.action === "mark_handled") {
+      const list = (Array.isArray(body.items) ? body.items : []).slice(0, 200);
+      const nowIso2 = new Date().toISOString();
+      const rows = [];
+      list.forEach((it) => {
+        const ph = last10(it.phone);
+        if (ph.length !== 10) return;
+        (Array.isArray(it.school_ids) ? it.school_ids : []).map(Number).filter((x) => Number.isFinite(x) && x > 0).forEach((sid) => {
+          rows.push({ phone: ph, school_id: sid, status: "replied", saved_at: nowIso2, saved_by: auth.user.id, note: HANDLED_NOTE(String(it.kind || "gone").replace(/[^a-z_]/g, "").slice(0, 20) || "gone"), updated_at: nowIso2 });
+        });
+      });
+      if (rows.length === 0) return NextResponse.json({ error: "Nothing to mark." }, { status: 400 });
+      const { error } = await admin.from("cell_text_outreach").upsert(rows, { onConflict: "phone,school_id" });
+      if (error) throw error;
+      return NextResponse.json({ ok: true, saved_at: nowIso2, marked: list.length });
+    }
     if (body.action === "follow_bulk") {
       const moves = (Array.isArray(body.moves) ? body.moves : []).slice(0, BULK_MAX);
       if (moves.length === 0) return NextResponse.json({ error: "No moves given." }, { status: 400 });
@@ -523,6 +580,14 @@ export async function POST(req) {
         .upsert([{ phone, school_id: schoolId, status: "replied", saved_at: nowIso, saved_by: auth.user.id, note: FOLLOW_NOTE(where.id), updated_at: nowIso }], { onConflict: "phone,school_id" });
       if (pErr) throw pErr;
       return NextResponse.json({ ok: true, saved_at: nowIso, followed_to: where.id });
+    }
+
+    if (body.action === "keep_open") {
+      const ids = (Array.isArray(body.school_ids) ? body.school_ids : []).map(Number).filter((x) => Number.isFinite(x) && x > 0);
+      if (ids.length === 0) return NextResponse.json({ error: "No schools given." }, { status: 400 });
+      const { error } = await admin.from("cell_text_outreach").upsert(ids.map((school_id) => ({ phone, school_id, note: KEEP_NOTE, updated_at: nowIso })), { onConflict: "phone,school_id" });
+      if (error) throw error;
+      return NextResponse.json({ ok: true });
     }
 
     if (body.action === "school_search") {
