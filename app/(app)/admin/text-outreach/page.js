@@ -29,6 +29,7 @@ const TABS = [
   { key: "waiting", label: "Waiting for reply" },
   { key: "replied", label: "Replied: save details" },
   { key: "parked", label: "No answer / skipped" },
+  { key: "handled", label: "Looks handled" },
   { key: "done", label: "Done" },
 ];
 const TYPES = [
@@ -40,6 +41,7 @@ const TYPES = [
 const TYPE_LABEL = { duplicate: "Same number at 2+ schools", moved: "Coach moved", departed: "Old coach's number" };
 const TYPE_COLOR = { duplicate: "#b3261e", moved: "#1e7145", departed: "#8a6100" };
 
+const dayOf = (ts) => (ts ? String(ts).slice(0, 10) : "");
 const fmtPhone = (p) => (p && p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : p || "");
 const fmtCell = (v) => {
   const d = String(v || "").replace(/\D/g, "").slice(-10);
@@ -54,10 +56,11 @@ function daysAgo(ts) {
 }
 
 function stageOf(item) {
-  if (item.all_saved) return "done";
+  if (item.all_saved || item.auto_closed) return "done";
   if (item.status === "texted") return "waiting";
   if (item.status === "replied") return "replied";
   if (item.status === "no_answer" || item.status === "wrong_number" || item.status === "skip") return "parked";
+  if (item.looks_handled) return "handled";
   return "to_text";
 }
 
@@ -134,7 +137,7 @@ function TracePanel({ item, trace, traceBusy, web, webBusy, busy, onTrace, onWeb
       </div>
     );
   }
-  if (item.all_saved) return null;
+  if (item.all_saved || item.auto_closed) return null;
   const dep = trace && trace.departed;
   const stillOnOld = dep ? dep.cell_still_on_old : true;
   const moveButton = (c, key) => {
@@ -320,7 +323,7 @@ function TracePanel({ item, trace, traceBusy, web, webBusy, busy, onTrace, onWeb
   );
 }
 
-function PhoneCard({ item, stage, trace, traceBusy, web, webBusy, onTrace, onWeb, onFollow, onNotHim, onClearStale, onSearch, draft, forms, busy, errorMap, copied, onDraft, onCopy, onStatus, onForm, onSave, formOpen, onToggleForm }) {
+function PhoneCard({ item, stage, onMarkHandled, onKeepOpen, trace, traceBusy, web, webBusy, onTrace, onWeb, onFollow, onNotHim, onClearStale, onSearch, draft, forms, busy, errorMap, copied, onDraft, onCopy, onStatus, onForm, onSave, formOpen, onToggleForm }) {
   const msg = draft ?? buildMessage(item, trace);
   const smsHref = `sms:+1${item.phone}?body=${encodeURIComponent(msg)}`;
   const isBusy = Boolean(busy[item.key]);
@@ -347,6 +350,28 @@ function PhoneCard({ item, stage, trace, traceBusy, web, webBusy, onTrace, onWeb
       </div>
 
       <div style={{ fontSize: 12.5, color: "#697386", margin: "6px 0 8px" }}>{whyLine(item)}</div>
+
+      {item.auto_closed && (
+        <div style={{ fontSize: 12.5, color: "#1e7145", fontWeight: 600, margin: "0 0 8px" }}>
+          ✓ Handled automatically: {item.auto_closed.text} {item.auto_closed.at ? `(${dayOf(item.auto_closed.at)})` : ""}
+          {item.auto_closed.source ? <span style={{ fontWeight: 400, color: "#697386" }}> · {item.auto_closed.source}</span> : null}
+        </div>
+      )}
+      {item.looks_handled && !item.auto_closed && !item.all_saved && (
+        <div style={{ margin: "0 0 8px", padding: "6px 9px", background: "#fff8e8", border: "1px solid #ecd9a6", borderRadius: 8, fontSize: 12.5 }}>
+          <strong style={{ color: "#8a6100" }}>Looks handled.</strong> {item.looks_handled.text}
+          {item.looks_handled.at ? ` (${dayOf(item.looks_handled.at)})` : ""}
+          {item.looks_handled.source ? <span style={{ color: "#697386" }}> · {item.looks_handled.source}</span> : null}
+          <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
+            <button type="button" className="btn btn-sm btn-primary" disabled={isBusy} onClick={() => onMarkHandled(item)}>
+              Mark handled
+            </button>
+            <button type="button" className="btn btn-sm" disabled={isBusy} onClick={() => onKeepOpen(item)}>
+              Keep it on my list
+            </button>
+          </div>
+        </div>
+      )}
 
       {item.targets.map((t) => (
         <div key={t.id} style={{ fontSize: 13, padding: "4px 0", borderTop: "1px solid #eef0f3" }}>
@@ -524,6 +549,7 @@ export default function TextOutreachPage() {
   const [webBusy, setWebBusy] = useState({});
   const [scan, setScan] = useState({ running: false, done: 0, total: 0, note: "" });
   const [bulk, setBulk] = useState({ phase: "idle", data: null, error: "" });
+  const [bulkHandled, setBulkHandled] = useState({ running: false, note: "" });
   const scanStop = useRef(false);
   const copyTimer = useRef(null);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
@@ -573,7 +599,7 @@ export default function TextOutreachPage() {
   }, [items, typeFilter, stateFilter, search]);
   const foundItems = useMemo(() => base.filter((i) => i.type === "departed" && stageOf(i) !== "done" && topGood(traces[i.phone])), [base, traces]);
   const counts = useMemo(() => {
-    const c = { found: foundItems.length, to_text: 0, waiting: 0, replied: 0, parked: 0, done: 0 };
+    const c = { found: foundItems.length, to_text: 0, waiting: 0, replied: 0, parked: 0, handled: 0, done: 0 };
     base.forEach((i) => {
       c[stageOf(i)] += 1;
     });
@@ -840,6 +866,59 @@ export default function TextOutreachPage() {
     return json.schools || [];
   }
 
+  // ---- already-handled cleanup ----
+  function applyHandled(keys, savedAt) {
+    const set = new Set(keys);
+    setItems((prev) => prev.map((i) => (set.has(i.key) ? { ...i, status: i.status || "replied", all_saved: true, looks_handled: null, targets: i.targets.map((t) => ({ ...t, saved_at: savedAt })) } : i)));
+  }
+
+  async function markHandled(item) {
+    setBusyFlag(item.key, true);
+    setErr(item.key, "");
+    try {
+      const { res, json } = await postJson({ action: "mark_handled", items: [{ phone: item.phone, school_ids: item.targets.map((t) => t.id), kind: item.looks_handled?.kind }] });
+      if (!res.ok) throw new Error(json.error || "Could not save that.");
+      applyHandled([item.key], json.saved_at || new Date().toISOString());
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setBusyFlag(item.key, false);
+    }
+  }
+
+  async function keepOpen(item) {
+    setBusyFlag(item.key, true);
+    setErr(item.key, "");
+    try {
+      const { res, json } = await postJson({ action: "keep_open", phone: item.phone, school_ids: item.targets.map((t) => t.id) });
+      if (!res.ok) throw new Error(json.error || "Could not save that.");
+      setItems((prev) => prev.map((i) => (i.key === item.key ? { ...i, looks_handled: null, keep: true } : i)));
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setBusyFlag(item.key, false);
+    }
+  }
+
+  async function markAllHandled() {
+    const list = rows.filter((i) => i.looks_handled);
+    if (list.length === 0) return;
+    setBulkHandled({ running: true, note: "" });
+    let done = 0;
+    try {
+      for (let i = 0; i < list.length; i += 200) {
+        const part = list.slice(i, i + 200);
+        const { res, json } = await postJson({ action: "mark_handled", items: part.map((it) => ({ phone: it.phone, school_ids: it.targets.map((t) => t.id), kind: it.looks_handled?.kind })) });
+        if (!res.ok) throw new Error(json.error || "Could not save those.");
+        applyHandled(part.map((it) => it.key), json.saved_at || new Date().toISOString());
+        done += part.length;
+      }
+      setBulkHandled({ running: false, note: `Marked ${n(done)} handled.` });
+    } catch (err) {
+      setBulkHandled({ running: false, note: `Stopped after ${n(done)}: ${err.message}` });
+    }
+  }
+
   // Look up every departed coach that has not been looked up yet, 25 numbers at a time.
   async function scanAll() {
     const todo = base.filter((i) => i.type === "departed" && stageOf(i) !== "done" && !traces[i.phone]).map((i) => i.phone);
@@ -1063,6 +1142,17 @@ export default function TextOutreachPage() {
             </button>
           </div>
 
+          {tab === "handled" && rows.length > 0 && (
+            <div className="card" style={{ marginBottom: 10, padding: "10px 14px", background: "#fff8e8", border: "1px solid #ecd9a6" }}>
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                These numbers are no longer on the old school, so the problem the text was meant to solve looks fixed. Review a few, then close them all at once, or use "Keep it on my list" on any you still want to text.
+              </div>
+              <button type="button" className="btn btn-sm btn-primary" disabled={bulkHandled.running} onClick={markAllHandled}>
+                {bulkHandled.running ? "Marking…" : `Mark all ${n(rows.length)} handled`}
+              </button>{" "}
+              {bulkHandled.note && <span style={{ fontSize: 12.5 }}>{bulkHandled.note}</span>}
+            </div>
+          )}
           {rows.length === 0 ? (
             <div className="empty-state">{tab === "to_text" ? "Nothing left to text with these filters." : tab === "found" ? "Nothing yet. Press \"Look up every departed coach\" above and the matches will show here." : "Nothing here yet."}</div>
           ) : (
@@ -1072,6 +1162,8 @@ export default function TextOutreachPage() {
                   key={item.key}
                   item={item}
                   stage={stageOf(item)}
+                  onMarkHandled={markHandled}
+                  onKeepOpen={keepOpen}
                   trace={traces[item.phone]}
                   traceBusy={Boolean(traceBusy[item.phone])}
                   web={webRes[item.phone]}
