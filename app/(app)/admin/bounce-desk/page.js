@@ -431,10 +431,14 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
   async function save() {
     if (!form) return;
     const fields = { hc_first_name: form.hc_first_name, hc_last_name: form.hc_last_name, hc_cell: form.hc_cell, hc_office: form.hc_office, ad_name: form.ad_name };
-    fields[r.field] = form.email;
+    const emailBlank = !clean(form.email);
+    // Adding just the AD (name and/or email) is allowed with the email box left empty; the bounced address is then left alone.
+    const s0 = (info && info.school) || {};
+    const adChanged = clean(form.ad_name) !== clean(s0.ad_name) || (r.field !== "ad_email" && clean(form.ad_email) !== clean(s0.ad_email));
+    if (!emailBlank) fields[r.field] = form.email;
     if (r.field !== "ad_email") fields.ad_email = form.ad_email;
-    if (!clean(form.email)) return onError("Type or pick the new email address first, or use \"No working address\".");
-    if (r.stage === "open" && clean(form.email).toLowerCase() === r.bounced_email) return onError("That is the same address that bounced. If you checked and it is correct, use \"This address is correct: keep it\".");
+    if (emailBlank && !adChanged) return onError("Type or pick the new email address first, or use \"No working address\". To add only the athletic director, fill in the AD name and AD email and save.");
+    if (!emailBlank && r.stage === "open" && clean(form.email).toLowerCase() === r.bounced_email) return onError("That is the same address that bounced. If you checked and it is correct, use \"This address is correct: keep it\".");
     setSaving(true);
     try {
       const j = await post("save", { school_id: r.school_id, field: r.field, bounced: r.bounced_email, how, fields });
