@@ -24,16 +24,15 @@ const HOURS = Array.from({ length: 16 }, (_, i) => i + 6); // 6am .. 9pm
 const PLAN_WAVES = ["2026-12-07: OH, IN", "2026-12-14: FL, GA", "2026-12-14: CA", "2026-12-14: AZ, MI, IL, PA, WI, MN, NJ, MO, KS, IA, NE, KY"].join("\n");
 const PLAN_STATES = "OH, IN, FL, GA, CA";
 
-const SUBJECTS = [
-  { label: "A. Before the break", value: "{coach}: get your seniors seen before the break" },
-  { label: "B. 30 seconds", value: "{school}: 30 seconds to put your players in front of college coaches" },
-  { label: "C. Still your number?", value: "{coach}, is this still the right number and email?" },
-];
-const DEFAULT_INTRO =
-  "I'm Larry DeVooght with Collegiate Sports Data. D2, D3, NAIA and JUCO staffs use our list to find overlooked players and call head coaches directly. Before the break, I want to make sure we have your contact info right so those coaches can reach you.";
-const DEFAULT_REMIND_SUBJECT = "{coach}: quick follow-up on your football contact info";
+// Plain and personal, in the style of the Bcc email that has always drawn answers. The greeting, the "reply with your
+// sheet" line, Larry's sign-off and the unsubscribe footer are added around this text by the email builder.
+const DEFAULT_INTRO = [
+  "We are preparing our data reports on the 2027 (and 2028 and 2029) prospects for the college coaches. If you have a prospect sheet you can send over, I will make sure it is included for the college coaches. This can help you particularly with the lower division prospects, as we do a lot of work with the smaller schools.",
+  "CSD has been giving high school football players this chance to be noticed by college coaches for over 40 years, at no cost to the school, the parents or the players.",
+  "Also, if you have an updated cell phone you'd like to include for the recruiters, let me know!",
+].join("\n\n");
 const DEFAULT_REMIND_INTRO =
-  "I'm Larry DeVooght with Collegiate Sports Data. I wrote a few days ago and wanted to make sure this didn't get buried. College staffs are building their boards over the break, so a minute of your time now helps them reach the right person.";
+  "Following up on my note from last week. If you have a prospect sheet for 2027 (or 2028 and 2029), reply with it attached and I will make sure it gets to the college coaches. Even a quick list of names and cell numbers helps.";
 
 function ago(ts) {
   if (!ts) return "";
@@ -63,7 +62,6 @@ export default function CheckinSchedulePage() {
 
   // campaign builder
   const [bStates, setBStates] = useState(PLAN_STATES);
-  const [bSubject, setBSubject] = useState(SUBJECTS[0].value);
   const [bIntro, setBIntro] = useState(DEFAULT_INTRO);
   const [bLive, setBLive] = useState(true);
   const [bLog, setBLog] = useState([]);
@@ -71,7 +69,6 @@ export default function CheckinSchedulePage() {
 
   // reminders
   const [remDays, setRemDays] = useState(4);
-  const [remSubject, setRemSubject] = useState(DEFAULT_REMIND_SUBJECT);
   const [remIntro, setRemIntro] = useState(DEFAULT_REMIND_INTRO);
   const [remind, setRemind] = useState({}); // campaign id -> preview/result
   const [remBusy, setRemBusy] = useState(0);
@@ -188,7 +185,6 @@ export default function CheckinSchedulePage() {
         const made = await checkin("create", {
           state: st,
           name: `${st} check-in ${today}`,
-          subject: bSubject,
           intro: bIntro,
           from_email: tpl.from_email,
           reply_to: tpl.reply_to || "",
@@ -232,7 +228,7 @@ export default function CheckinSchedulePage() {
     setRemBusy(c.id);
     setError("");
     try {
-      const j = await checkin("requeue_reminder", { campaign_id: c.id, days: remDays, dry_run: false, subject: remSubject, intro: remIntro });
+      const j = await checkin("requeue_reminder", { campaign_id: c.id, days: remDays, dry_run: false, intro: remIntro });
       setRemind((r) => ({ ...r, [c.id]: j }));
       if (j.campaign_id && j.test_mode === false) setSched((s) => ({ ...s, campaign_ids: Array.from(new Set([...(s.campaign_ids || []), j.campaign_id])) }));
       setNotice(j.test_mode === false ? `Queued ${n(j.queued)} reminders and ticked "${j.campaign_name}". Press Save schedule to keep the tick.` : `Queued ${n(j.queued)} reminders in "${j.campaign_name}" (still in test mode).`);
@@ -452,15 +448,9 @@ export default function CheckinSchedulePage() {
           States to build
           <input value={bStates} onChange={(e) => setBStates(e.target.value)} style={{ ...input, width: "100%", marginTop: 3 }} aria-label="States to build" />
         </label>
-        <div style={{ fontSize: 13, marginBottom: 4 }}>Subject line (you can use {"{coach}"}, {"{last}"} and {"{school}"}):</div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
-          {SUBJECTS.map((s) => (
-            <button key={s.label} type="button" style={bSubject === s.value ? pillOn : pill} onClick={() => setBSubject(s.value)}>{s.label}</button>
-          ))}
-        </div>
-        <input value={bSubject} onChange={(e) => setBSubject(e.target.value)} style={{ ...input, width: "100%", marginBottom: 8 }} aria-label="Subject line" />
-        <div style={{ fontSize: 13, marginBottom: 4 }}>Opening paragraph:</div>
-        <textarea value={bIntro} onChange={(e) => setBIntro(e.target.value)} rows={4} style={{ ...input, width: "100%", marginBottom: 8 }} aria-label="Opening paragraph" />
+        <div style={{ fontSize: 13, marginBottom: 8 }}>Subject line on every email (fixed): <strong>Question your you 2027 class - For Lower Division CSD reports!!</strong></div>
+        <div style={{ fontSize: 13, marginBottom: 4 }}>The message (it is sent as a plain note from you; the greeting, "reply with your sheet," your sign-off and the footer are added automatically):</div>
+        <textarea value={bIntro} onChange={(e) => setBIntro(e.target.value)} rows={9} style={{ ...input, width: "100%", marginBottom: 8 }} aria-label="Message" />
         <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, marginBottom: 8 }}>
           <input type="checkbox" checked={bLive} onChange={(e) => setBLive(e.target.checked)} />
           Turn real sending on for each new campaign (they still send only when scheduled sending is ON)
@@ -514,7 +504,6 @@ export default function CheckinSchedulePage() {
           <input type="number" min={2} max={30} value={remDays} onChange={(e) => setRemDays(Number(e.target.value))} style={{ ...input, width: 64 }} aria-label="Days since first email" />
           days ago
         </div>
-        <input value={remSubject} onChange={(e) => setRemSubject(e.target.value)} style={{ ...input, width: "100%", marginBottom: 6 }} aria-label="Reminder subject" />
         <textarea value={remIntro} onChange={(e) => setRemIntro(e.target.value)} rows={3} style={{ ...input, width: "100%", marginBottom: 8 }} aria-label="Reminder opening paragraph" />
         {remindable.length === 0 && <div style={{ fontSize: 13 }}>No campaign has sent anything yet.</div>}
         {remindable.map((c) => {
