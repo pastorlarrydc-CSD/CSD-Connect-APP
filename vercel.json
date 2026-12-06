@@ -35,6 +35,26 @@
     {
       "path": "/api/cron/collect-batch-runs",
       "schedule": "0 16 * * *"
+    },
+    {
+      "path": "/api/cron/send-scheduled-checkins?slot=14",
+      "schedule": "0 14 * * *"
+    },
+    {
+      "path": "/api/cron/send-scheduled-checkins?slot=15",
+      "schedule": "0 15 * * *"
+    },
+    {
+      "path": "/api/cron/send-scheduled-checkins?slot=16",
+      "schedule": "0 16 * * *"
+    },
+    {
+      "path": "/api/cron/send-scheduled-checkins?slot=17",
+      "schedule": "0 17 * * *"
+    },
+    {
+      "path": "/api/cron/send-scheduled-checkins?slot=18",
+      "schedule": "0 18 * * *"
     }
   ]
 }
