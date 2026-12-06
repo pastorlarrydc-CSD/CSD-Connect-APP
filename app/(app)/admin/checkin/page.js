@@ -188,9 +188,17 @@ export default function CheckinPage() {
             Email each head coach their school's record with three buttons: Yes, that's right / Update it / I'm no longer the coach. A new campaign starts in test mode, so nothing reaches a coach until you turn real sending on.
           </p>
         </div>
-        <Link href="/admin/checkin/responses" className="btn btn-sm btn-gold">
-          Coach replies{pending ? ` (${n(pending)} waiting)` : ""}
-        </Link>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <Link href="/admin/checkin/schedule" className="btn btn-sm btn-gold">
+            Send schedule
+          </Link>
+          <Link href="/admin/player-data" className="btn btn-sm btn-gold">
+            Player data
+          </Link>
+          <Link href="/admin/checkin/responses" className="btn btn-sm btn-gold">
+            Coach replies{pending ? ` (${n(pending)} waiting)` : ""}
+          </Link>
+        </div>
       </div>
 
       {error && <div className="notice danger" style={{ marginBottom: 12 }}>{error}</div>}
