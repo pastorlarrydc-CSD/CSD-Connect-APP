@@ -4,26 +4,45 @@
 //
 // Runs five times a day (see vercel.json). Each run:
 //   1. reads the schedule from system_settings; does nothing unless "enabled" is on,
-//   2. works out how many emails the daily cap still allows (real sends in the last 24 hours, from every
-//      campaign, count against it),
-//   3. looks at the queued rows of the campaigns YOU ticked for auto-send (never a test-mode campaign),
-//   4. keeps only the schools whose own local day and hour are inside the window (a Texas school uses
-//      Central time, Washington uses Pacific, and so on),
-//   5. sends up to the cap, using the same last-look checks as the manual Send button (unsubscribed or
-//      bounced addresses are skipped) and the same claim step so nothing can go out twice.
+//   2. checks the BOUNCE CIRCUIT BREAKER: if too many of the recent sends bounced it slows down (half the day's
+//      allowance) or stops completely until you press Resume on the schedule page,
+//   3. works out how many emails today's allowance still permits (a fixed daily cap, or the RAMP that grows by
+//      itself on every day that sent; real sends since midnight UTC from every campaign count, bounced ones too),
+//   4. looks at the queued rows of the campaigns YOU ticked for auto-send (never a test-mode campaign), only for
+//      states whose rollout wave has started and whose local day and hour are inside the window,
+//   5. sends up to the allowance, earlier waves first, personal mailboxes before school-district ones, using the
+//      same last-look checks as the manual Send button (unsubscribed or bounced addresses are skipped) and the
+//      same claim step so nothing can go out twice.
 // The result of every run is saved in system_settings so the schedule page can show it.
 //
 // Same CRON_SECRET Bearer-header auth (plus ?secret= for a browser smoke test) as every other cron route.
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { normEmail, buildEmail, sendViaResend } from "@/lib/checkin";
-import { SCHEDULE_KEY, SCHEDULE_LAST_KEY, normalizeSchedule, pickDue, capRemaining, perRunLimit } from "@/lib/checkinSchedule";
+import {
+  SCHEDULE_KEY,
+  SCHEDULE_LAST_KEY,
+  SCHEDULE_STATE_KEY,
+  PERSONAL_OR_FILTER,
+  normalizeSchedule,
+  pickDue,
+  capRemaining,
+  perRunLimit,
+  baseCap,
+  breakerLevel,
+  slowedCap,
+  releasedStates,
+  stateWindowOpen,
+  startOfUtcDay,
+  todayStr,
+} from "@/lib/checkinSchedule";
 
 export const maxDuration = 60;
 
 const SEND_GAP_MS = 600; // Resend's default limit is 2 requests per second
 const TIME_BUDGET_MS = 48000;
 const IN_CHUNK = 150;
+const BREAKER_WINDOW_HOURS = 72;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function chunk(arr, n) {
   const out = [];
@@ -31,13 +50,14 @@ function chunk(arr, n) {
   return out;
 }
 
-async function saveLast(admin, payload) {
+async function saveSetting(admin, key, value) {
   try {
-    await admin.from("system_settings").upsert([{ key: SCHEDULE_LAST_KEY, value: { at: new Date().toISOString(), ...payload }, updated_at: new Date().toISOString() }], { onConflict: "key" });
+    await admin.from("system_settings").upsert([{ key, value, updated_at: new Date().toISOString() }], { onConflict: "key" });
   } catch (e) {
-    console.error("send-scheduled-checkins: could not save last run", e);
+    console.error(`send-scheduled-checkins: could not save ${key}`, e);
   }
 }
+const saveLast = (admin, payload) => saveSetting(admin, SCHEDULE_LAST_KEY, { at: new Date().toISOString(), ...payload });
 
 export async function GET(req) {
   const authHeader = req.headers.get("authorization") || "";
@@ -58,18 +78,46 @@ export async function GET(req) {
       return NextResponse.json({ skipped: true, reason: "Scheduled sending is off, or no campaign is ticked for auto-send." });
     }
     const now = new Date();
+    const today = todayStr(now);
+    const { data: stateRow } = await admin.from("system_settings").select("value").eq("key", SCHEDULE_STATE_KEY).maybeSingle();
+    const state = stateRow?.value && typeof stateRow.value === "object" ? stateRow.value : {};
+    const rampDays = (Array.isArray(state.ramp_days) ? state.ramp_days : []).filter((d) => typeof d === "string" && d >= (sched.ramp.from || "") && d < today);
 
-    // Daily cap: every real send in the last 24 hours counts.
-    const since = new Date(now.getTime() - 24 * 3600 * 1000).toISOString();
-    const { count: sentLast24h, error: cErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("status", "sent").gte("sent_at", since);
-    if (cErr) throw cErr;
-    const room = capRemaining(sched, sentLast24h);
-    if (room <= 0) {
-      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `Daily cap of ${sched.daily_cap} reached (${sentLast24h} sent in the last 24 hours).` });
-      return NextResponse.json({ sent: 0, note: "Daily cap reached." });
+    // ---- circuit breaker: how did the recent sends do?
+    let level = "ok";
+    if (sched.breaker.on) {
+      if (state.tripped_at && (!state.cleared_at || state.cleared_at < state.tripped_at)) {
+        await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `Stopped by the bounce breaker (${state.tripped_rate}% of ${state.tripped_sample} recent emails bounced). Look at the bounces, then press Resume on the schedule page.`, breaker: "stop" });
+        return NextResponse.json({ sent: 0, note: "Stopped by the bounce breaker.", breaker: "stop" });
+      }
+      const sinceMs = Math.max(now.getTime() - BREAKER_WINDOW_HOURS * 3600 * 1000, state.cleared_at ? new Date(state.cleared_at).getTime() : 0);
+      const since = new Date(sinceMs).toISOString();
+      const { count: sample, error: sErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", sched.campaign_ids).in("status", ["sent", "bounced"]).gte("sent_at", since);
+      if (sErr) throw sErr;
+      const { count: bouncedN, error: bErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", sched.campaign_ids).eq("status", "bounced").gte("sent_at", since);
+      if (bErr) throw bErr;
+      const lv = breakerLevel({ sample, bounced: bouncedN }, sched.breaker);
+      level = lv.level;
+      if (lv.level === "stop") {
+        await saveSetting(admin, SCHEDULE_STATE_KEY, { ...state, tripped_at: now.toISOString(), tripped_rate: lv.rate, tripped_sample: lv.sample, tripped_bounced: lv.bounced });
+        await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `STOPPED: ${lv.bounced} of the last ${lv.sample} emails bounced (${lv.rate}%, limit ${sched.breaker.stop_pct}%). Nothing more goes out until you press Resume on the schedule page.`, breaker: "stop" });
+        return NextResponse.json({ sent: 0, breaker: "stop", rate: lv.rate });
+      }
     }
 
-    // Eligible campaigns: ticked, real (not test mode), not paused/done.
+    // ---- today's allowance
+    let cap = baseCap(sched, rampDays.length);
+    if (level === "slow") cap = slowedCap(cap);
+    const { count: sentToday, error: cErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("status", ["sent", "bounced"]).gte("sent_at", startOfUtcDay(now).toISOString());
+    if (cErr) throw cErr;
+    const room = capRemaining(cap, sentToday);
+    if (room <= 0) {
+      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `Today's allowance of ${cap} is used (${sentToday} sent so far today).${level === "slow" ? " Halved because bounces are above the slow-down level." : ""}`, cap, breaker: level });
+      return NextResponse.json({ sent: 0, note: "Today's allowance reached." });
+    }
+    const runLimit = Math.min(room, perRunLimit(cap));
+
+    // ---- campaigns that could send right now: ticked, real (not test mode), not paused/done, state released and its window open
     const { data: camps, error: kErr } = await admin.from("checkin_campaigns").select("*").in("id", sched.campaign_ids);
     if (kErr) throw kErr;
     const live = (camps || []).filter((c) => c.test_mode === false && c.status !== "paused" && c.status !== "done" && c.from_email && c.base_url);
@@ -78,32 +126,58 @@ export async function GET(req) {
       return NextResponse.json({ sent: 0, note: "No eligible campaign." });
     }
     const campById = new Map(live.map((c) => [c.id, c]));
+    const released = sched.waves.length ? releasedStates(sched.waves, today) : null;
+    const eligible = live.filter((c) => {
+      const st = String(c.state_filter || "").toUpperCase();
+      if (!st) return true; // no single state (e.g. a mixed campaign): checked row by row below
+      return stateWindowOpen(st, sched, now) && (!released || released.has(st));
+    });
+    if (eligible.length === 0) {
+      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: "No ticked campaign is inside its send window and wave right now.", cap, breaker: level });
+      return NextResponse.json({ sent: 0, note: "No campaign is open right now." });
+    }
 
-    const { data: queued, error: qErr } = await admin
-      .from("checkin_sends")
-      .select("*")
-      .in("campaign_id", live.map((c) => c.id))
-      .eq("status", "queued")
-      .order("id", { ascending: true })
-      .limit(600);
-    if (qErr) throw qErr;
-    if (!queued || queued.length === 0) {
-      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: "Nothing is queued in the ticked campaigns." });
+    // ---- candidates: a few queued rows per eligible campaign, personal mailboxes first
+    const pool = [];
+    let waiting = 0;
+    for (const c of eligible) {
+      const { count: q } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("campaign_id", c.id).eq("status", "queued");
+      waiting += q || 0;
+      if (!q) continue;
+      const need = Math.min(runLimit, q);
+      const { data: personal, error: pErr } = await admin.from("checkin_sends").select("*").eq("campaign_id", c.id).eq("status", "queued").or(PERSONAL_OR_FILTER).order("id", { ascending: true }).limit(need);
+      if (pErr) throw pErr;
+      let got = personal || [];
+      if (got.length < need) {
+        const { data: rest, error: rErr } = await admin.from("checkin_sends").select("*").eq("campaign_id", c.id).eq("status", "queued").order("id", { ascending: true }).limit(need);
+        if (rErr) throw rErr;
+        const have = new Set(got.map((r) => r.id));
+        got = got.concat((rest || []).filter((r) => !have.has(r.id))).slice(0, need);
+      }
+      pool.push(...got.map((r) => ({ ...r, state: String(c.state_filter || "").toUpperCase() })));
+    }
+    if (pool.length === 0) {
+      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: "Nothing is queued in the campaigns that are open right now.", cap, breaker: level });
       return NextResponse.json({ sent: 0, note: "Nothing queued." });
     }
-
-    // Which state is each school in?
-    const stateById = new Map();
-    for (const part of chunk(Array.from(new Set(queued.map((r) => r.school_id))), IN_CHUNK)) {
-      const { data, error } = await admin.from("schools").select("id,state").in("id", part);
-      if (error) throw error;
-      (data || []).forEach((s) => stateById.set(s.id, s.state));
+    // Campaigns without a single state: look the state up per school.
+    const needState = pool.filter((r) => !r.state);
+    if (needState.length) {
+      const stateById = new Map();
+      for (const part of chunk(Array.from(new Set(needState.map((r) => r.school_id))), IN_CHUNK)) {
+        const { data, error } = await admin.from("schools").select("id,state").in("id", part);
+        if (error) throw error;
+        (data || []).forEach((s) => stateById.set(s.id, s.state));
+      }
+      needState.forEach((r) => {
+        r.state = String(stateById.get(r.school_id) || "").toUpperCase();
+      });
     }
-    const withState = queued.map((r) => ({ ...r, state: stateById.get(r.school_id) || "" }));
-    const due = pickDue(withState, sched, now, Math.min(room, perRunLimit(sched)));
+
+    const due = pickDue(pool, sched, now, runLimit);
     if (due.length === 0) {
-      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `No queued school is inside its send window right now (${queued.length} waiting).`, waiting: queued.length });
-      return NextResponse.json({ sent: 0, waiting: queued.length, note: "No school inside its window right now." });
+      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `No queued school is inside its send window and wave right now (${waiting} waiting).`, waiting, cap, breaker: level });
+      return NextResponse.json({ sent: 0, waiting, note: "No school inside its window right now." });
     }
 
     // Last look: unsubscribed or bounced since the campaign was built.
@@ -161,15 +235,21 @@ export async function GET(req) {
       if (i < rows.length - 1) await sleep(SEND_GAP_MS);
     }
 
+    // The ramp grows on days that sent something.
+    if (sent > 0 && !(Array.isArray(state.ramp_days) && state.ramp_days.includes(today))) {
+      const days = (Array.isArray(state.ramp_days) ? state.ramp_days : []).concat(today).slice(-60);
+      await saveSetting(admin, SCHEDULE_STATE_KEY, { ...state, ramp_days: days });
+    }
+
     // Finish campaigns with nothing left queued.
     for (const id of new Set(rows.map((r) => r.campaign_id))) {
       const { count } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("campaign_id", id).eq("status", "queued");
       if (!count) await admin.from("checkin_campaigns").update({ status: "done" }).eq("id", id);
     }
 
-    const note = stopped ? `Stopped: ${stopped}` : `Sent ${sent}${failed ? `, ${failed} failed` : ""}${skippedNow.length ? `, ${skippedNow.length} skipped (bounced or unsubscribed)` : ""}.`;
-    await saveLast(admin, { sent, failed, skipped: skippedNow.length, by_state: byState, note, waiting: Math.max(queued.length - sent, 0) });
-    return NextResponse.json({ sent, failed, skipped: skippedNow.length, by_state: byState, stopped });
+    const note = stopped ? `Stopped: ${stopped}` : `Sent ${sent}${failed ? `, ${failed} failed` : ""}${skippedNow.length ? `, ${skippedNow.length} skipped (bounced or unsubscribed)` : ""}.${level === "slow" ? " Allowance halved: bounces are above the slow-down level." : ""}`;
+    await saveLast(admin, { sent, failed, skipped: skippedNow.length, by_state: byState, note, waiting: Math.max(waiting - sent, 0), cap, breaker: level });
+    return NextResponse.json({ sent, failed, skipped: skippedNow.length, by_state: byState, stopped, breaker: level });
   } catch (err) {
     console.error("send-scheduled-checkins error", err);
     return NextResponse.json({ error: "The scheduled send failed. See the logs." }, { status: 500 });
