@@ -449,8 +449,8 @@ export async function POST(req) {
       const childName = `${campaign.name} -- reminder`;
       let { data: child } = await admin.from("checkin_campaigns").select("*").eq("name", childName).neq("status", "done").order("id", { ascending: false }).limit(1).maybeSingle();
       if (!child) {
-        const subject = String(body.subject || "").trim().slice(0, 200) || "{coach}: quick follow-up on your football contact info";
-        const intro = String(body.intro || "").trim().slice(0, 1200) || "I'm Larry DeVooght with Collegiate Sports Data. I wrote a few days ago and wanted to make sure this didn't get buried. College staffs are building their boards over the break, so a minute of your time now helps them reach the right person.";
+        const subject = String(body.subject || "").trim().slice(0, 200) || "Following up: your 2027 class ({state})";
+        const intro = String(body.intro || "").trim().slice(0, 1200) || "Following up on my note from last week. If you have a prospect sheet for 2027 (or 2028 and 2029), reply with it attached and I will make sure it gets to the college coaches. Even a quick list of names and cell numbers helps.";
         const { data: made, error: mErr } = await admin
           .from("checkin_campaigns")
           .insert({
