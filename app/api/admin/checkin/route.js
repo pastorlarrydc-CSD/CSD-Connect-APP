@@ -14,6 +14,8 @@
 //   { action: "set_status", campaign_id, status }                   -> pause / resume / finish
 //   { action: "requeue_corrected", campaign_id, dry_run }           -> bounced schools whose email was
 //        fixed since: dry_run lists them; otherwise they are queued in a small "corrections" campaign
+//   { action: "requeue_reminder", campaign_id, days, dry_run, subject, intro } -> schools sent this campaign `days`+
+//        days ago that never answered: dry_run counts them; otherwise they are queued in a "-- reminder" campaign
 //
 // Reviewer-only (verifier / sysadmin). Never changes a school record. A new campaign starts in
 // test mode: "send" then only emails the signed-in reviewer, and leaves every row queued.
@@ -372,6 +374,121 @@ export async function POST(req) {
         if (error) throw error;
       }
       return NextResponse.json({ dry_run: false, queued: rows.length, campaign_id: child.id, campaign_name: child.name, test_mode: child.test_mode, ready: out(corrected), waiting: out(waiting), skipped: out(skipped) });
+    }
+
+    // ------------------------------------------------------------------ reminders
+    // One short follow-up for the schools that were sent this campaign at least `days` days ago and have not answered.
+    // dry_run (default) only counts. Otherwise they are queued in a "-- reminder" campaign with the same sender settings.
+    // Left out: anyone who answered (any campaign), schools marked "player data received/declined" in the tracker,
+    // closed schools, addresses that bounced since, unsubscribed addresses, and addresses that changed since the send.
+    if (action === "requeue_reminder") {
+      if (/-- reminder$/.test(campaign.name) || /corrections$/.test(campaign.name)) return NextResponse.json({ error: "Pick the original campaign, not a reminder or corrections campaign." }, { status: 400 });
+      const days = Math.min(Math.max(Math.round(Number(body.days)) || 4, 2), 30);
+      const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+      const { data: sentRows, error: sErr } = await admin
+        .from("checkin_sends")
+        .select("id,school_id,to_email,to_field,sent_at,responded_at")
+        .eq("campaign_id", campaignId)
+        .eq("status", "sent")
+        .is("responded_at", null)
+        .lte("sent_at", cutoff)
+        .order("id", { ascending: true })
+        .limit(5000);
+      if (sErr) throw sErr;
+      const ids = [...new Set((sentRows || []).map((r) => r.school_id))];
+      const { count: answeredHere } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("campaign_id", campaignId).eq("status", "sent").not("responded_at", "is", null);
+
+      // Schools that answered through any campaign, or are marked in the player-data tracker.
+      const answered = new Set();
+      for (const part of chunk(ids, IN_CHUNK)) {
+        const { data, error } = await admin.from("checkin_sends").select("school_id").in("school_id", part).not("responded_at", "is", null);
+        if (error) throw error;
+        (data || []).forEach((r) => answered.add(r.school_id));
+        const { data: pd, error: pdErr } = await admin.from("school_player_data").select("school_id").in("school_id", part);
+        if (!pdErr) (pd || []).forEach((r) => answered.add(r.school_id)); // table may not exist yet; then nothing is excluded
+      }
+      const schools = new Map();
+      const bouncedAddrs = new Set();
+      for (const part of chunk(ids, IN_CHUNK)) {
+        const { data, error } = await admin.from("schools").select(SCHOOL_COLS).in("id", part);
+        if (error) throw error;
+        for (const s of data || []) schools.set(s.id, s);
+        const { data: be, error: bErr } = await admin.from("email_bounce_events").select("bounced_email,bounce_type").in("school_id", part);
+        if (bErr) throw bErr;
+        for (const e of be || []) if (e.bounce_type !== "soft") bouncedAddrs.add(normEmail(e.bounced_email));
+      }
+      const addrList = [...new Set((sentRows || []).map((r) => normEmail(r.to_email)))];
+      const unsub = new Set();
+      for (const part of chunk(addrList, IN_CHUNK)) {
+        const { data, error } = await admin.from("email_unsubscribes").select("email").in("email", part);
+        if (error) throw error;
+        (data || []).forEach((u) => unsub.add(normEmail(u.email)));
+      }
+
+      const counts = { answered: answeredHere || 0, closed: 0, bounced_or_unsub: 0, address_changed: 0 };
+      const ready = [];
+      const seen = new Set();
+      for (const r of sentRows || []) {
+        const sc = schools.get(r.school_id);
+        if (!sc) continue;
+        if (answered.has(r.school_id)) { counts.answered++; continue; }
+        if (sc.is_closed) { counts.closed++; continue; }
+        const addr = normEmail(r.to_email);
+        if (bouncedAddrs.has(addr) || unsub.has(addr)) { counts.bounced_or_unsub++; continue; }
+        const nowAddr = normEmail(r.to_field === "ad_email" ? sc.ad_email : sc.hc_email);
+        if (nowAddr !== addr) { counts.address_changed++; continue; }
+        if (seen.has(`${sc.id}|${addr}`)) continue;
+        seen.add(`${sc.id}|${addr}`);
+        ready.push({ school_id: sc.id, school: sc.name, state: sc.state, to: r.to_email, field: r.to_field, school_row: sc });
+      }
+      const sample = ready.slice(0, 5).map((x) => ({ school: x.school, state: x.state, to: x.to }));
+      if (body.dry_run !== false || ready.length === 0) {
+        return NextResponse.json({ dry_run: true, days, ready: ready.length, ...counts, sample });
+      }
+
+      const childName = `${campaign.name} -- reminder`;
+      let { data: child } = await admin.from("checkin_campaigns").select("*").eq("name", childName).neq("status", "done").order("id", { ascending: false }).limit(1).maybeSingle();
+      if (!child) {
+        const subject = String(body.subject || "").trim().slice(0, 200) || "{coach}: quick follow-up on your football contact info";
+        const intro = String(body.intro || "").trim().slice(0, 1200) || "I'm Larry DeVooght with Collegiate Sports Data. I wrote a few days ago and wanted to make sure this didn't get buried. College staffs are building their boards over the break, so a minute of your time now helps them reach the right person.";
+        const { data: made, error: mErr } = await admin
+          .from("checkin_campaigns")
+          .insert({
+            name: childName,
+            state_filter: campaign.state_filter,
+            subject,
+            intro,
+            from_email: campaign.from_email,
+            reply_to: campaign.reply_to,
+            footer_address: campaign.footer_address,
+            base_url: campaign.base_url,
+            test_mode: campaign.test_mode,
+            status: "draft",
+            created_by: auth.user.id,
+          })
+          .select("*")
+          .single();
+        if (mErr) throw mErr;
+        child = made;
+      }
+      const { data: existing } = await admin.from("checkin_sends").select("school_id,to_email").eq("campaign_id", child.id).neq("status", "skipped");
+      const have = new Set((existing || []).map((e) => `${e.school_id}|${normEmail(e.to_email)}`));
+      const rows = ready
+        .filter((x) => !have.has(`${x.school_id}|${normEmail(x.to)}`))
+        .map((x) => ({
+          campaign_id: child.id,
+          school_id: x.school_id,
+          token: makeToken(),
+          to_email: x.to,
+          to_field: x.field,
+          snapshot: snapshotOf(x.school_row),
+          status: "queued",
+        }));
+      for (const part of chunk(rows, 200)) {
+        const { error } = await admin.from("checkin_sends").insert(part);
+        if (error) throw error;
+      }
+      return NextResponse.json({ dry_run: false, days, queued: rows.length, campaign_id: child.id, campaign_name: child.name, test_mode: child.test_mode, ...counts });
     }
 
     if (action === "set_test_mode") {
