@@ -24,13 +24,10 @@ const HOURS = Array.from({ length: 16 }, (_, i) => i + 6); // 6am .. 9pm
 const PLAN_WAVES = ["2026-12-07: OH, IN", "2026-12-14: FL, GA", "2026-12-14: CA", "2026-12-14: AZ, MI, IL, PA, WI, MN, NJ, MO, KS, IA, NE, KY"].join("\n");
 const PLAN_STATES = "OH, IN, FL, GA, CA";
 
-// Plain and personal, in the style of the Bcc email that has always drawn answers. The greeting, the "reply with your
-// sheet" line, Larry's sign-off and the unsubscribe footer are added around this text by the email builder.
-const DEFAULT_INTRO = [
-  "We are preparing our data reports on the 2027 (and 2028 and 2029) prospects for the college coaches. If you have a prospect sheet you can send over, I will make sure it is included for the college coaches. This can help you particularly with the lower division prospects, as we do a lot of work with the smaller schools.",
-  "CSD has been giving high school football players this chance to be noticed by college coaches for over 40 years, at no cost to the school, the parents or the players.",
-  "Also, if you have an updated cell phone you'd like to include for the recruiters, let me know!",
-].join("\n\n");
+// Plain and personal, in the style of the Bcc email that has always drawn answers. The greeting, the link line,
+// Larry's sign-off, the logo and the unsubscribe footer are added around this text by the email builder.
+const DEFAULT_INTRO =
+  "We are preparing our data reports on the 2027 (and 28/29) prospects for the college coaches.  If you have a prospect sheet you can send over, I will make sure it is included for the college coaches.  This can help you particularly with the lower division prospects as we do a lot of work with the smaller schools! Also, if you have an updated cell phone you'd like to include for the recruiters, let me know!";
 const DEFAULT_REMIND_INTRO =
   "Following up on my note from last week. If you have a prospect sheet for 2027 (or 2028 and 2029), reply with it attached and I will make sure it gets to the college coaches. Even a quick list of names and cell numbers helps.";
 
