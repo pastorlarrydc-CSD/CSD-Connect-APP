@@ -529,8 +529,9 @@ export async function POST(req) {
         const addrs = [...new Set(rows.map((r) => normEmail(r.to_email)))];
         const { data: un } = await admin.from("email_unsubscribes").select("email").in("email", addrs);
         const unsub = new Set((un || []).map((u) => normEmail(u.email)));
-        const { data: bo } = await admin.from("email_bounce_events").select("bounced_email,bounce_type").in("school_id", rows.map((r) => r.school_id));
-        const bounced = new Set((bo || []).filter((b) => b.bounce_type !== "soft").map((b) => normEmail(b.bounced_email)));
+        const { data: bo } = await admin.from("email_bounce_events").select("bounced_email,bounce_type,manually_confirmed_at").in("school_id", rows.map((r) => r.school_id));
+        // An address you re-checked and confirmed on the Bounce Desk is not treated as bounced.
+        const bounced = new Set((bo || []).filter((b) => b.bounce_type !== "soft" && !b.manually_confirmed_at).map((b) => normEmail(b.bounced_email)));
         rows = rows.filter((r) => {
           const a = normEmail(r.to_email);
           const why = unsub.has(a) ? "unsubscribed" : bounced.has(a) ? "bounced" : null;
