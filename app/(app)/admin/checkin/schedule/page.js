@@ -27,7 +27,7 @@ const PLAN_STATES = "OH, IN, FL, GA, CA";
 // Plain and personal, in the style of the Bcc email that has always drawn answers. The greeting, the link line,
 // Larry's sign-off, the logo and the unsubscribe footer are added around this text by the email builder.
 const DEFAULT_INTRO =
-  "We are preparing our data reports on the 2027 (and 28/29) prospects for the college coaches.  If you have a prospect sheet you can send over, I will make sure it is included for the college coaches.  This can help you particularly with the lower division prospects as we do a lot of work with the smaller schools! Also, if you have an updated cell phone you'd like to include for the recruiters, let me know!";
+  "We are preparing our data reports on the 2027 (and 28/29) prospects for the college coaches.  If you have a prospect sheet you can send over, I will make sure it is included for the college coaches.  This can help you particularly with the lower division prospects as we do a lot of work with the smaller schools! Also, if you have an updated cell phone you'd like to include for the recruiters, let me know!\n\n**For over 40 years, Collegiate Sports Data has been committed to helping high school athletes, and we have never charged a player, a parent, or a school.**";
 const DEFAULT_REMIND_INTRO =
   "Following up on my note from last week. If you have a prospect sheet for 2027 (or 2028 and 2029), reply with it attached and I will make sure it gets to the college coaches. Even a quick list of names and cell numbers helps.";
 
