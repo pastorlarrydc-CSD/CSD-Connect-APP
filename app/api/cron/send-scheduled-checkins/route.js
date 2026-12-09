@@ -2,7 +2,7 @@
 //
 // Releases queued Check-in emails at the times set on /admin/checkin/schedule.
 //
-// Runs five times a day (see vercel.json). Each run:
+// Runs eight times a day, 11:00 to 18:00 UTC (see vercel.json), so every US time zone gets a run inside its early-morning window. Each run:
 //   1. reads the schedule from system_settings; does nothing unless "enabled" is on,
 //   2. checks the BOUNCE CIRCUIT BREAKER: if too many of the recent sends bounced it slows down (half the day's
 //      allowance) or stops completely until you press Resume on the schedule page,
@@ -186,8 +186,9 @@ export async function GET(req) {
     const addrs = [...new Set(rows.map((r) => normEmail(r.to_email)))];
     const { data: un } = await admin.from("email_unsubscribes").select("email").in("email", addrs);
     const unsub = new Set((un || []).map((u) => normEmail(u.email)));
-    const { data: bo } = await admin.from("email_bounce_events").select("bounced_email,bounce_type").in("school_id", rows.map((r) => r.school_id));
-    const bounced = new Set((bo || []).filter((b) => b.bounce_type !== "soft").map((b) => normEmail(b.bounced_email)));
+    const { data: bo } = await admin.from("email_bounce_events").select("bounced_email,bounce_type,manually_confirmed_at").in("school_id", rows.map((r) => r.school_id));
+    // An address you re-checked and confirmed on the Bounce Desk is not treated as bounced.
+    const bounced = new Set((bo || []).filter((b) => b.bounce_type !== "soft" && !b.manually_confirmed_at).map((b) => normEmail(b.bounced_email)));
     rows = rows.filter((r) => {
       const a = normEmail(r.to_email);
       const why = unsub.has(a) ? "unsubscribed" : bounced.has(a) ? "bounced" : null;
