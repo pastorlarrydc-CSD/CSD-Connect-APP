@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
-import { EDIT_FIELDS, EDIT_LABELS, linkableUrl, staleEmailInfo } from "@/lib/needsReviewEdit";
+import { EDIT_FIELDS, EDIT_LABELS, linkableUrl, staleEmailInfo, backupRoute } from "@/lib/needsReviewEdit";
 
 // Same six states Batch Coach-Info Discovery treats as priority recruiting
 // states (kept as a local const there too, so mirroring that here).
@@ -66,6 +66,16 @@ const AI_FILTERS = {
   ai_none: { label: "Not AI-checked", test: (s) => !s.ai_check },
 };
 const AI_FILTER_ORDER = ["ai_matched", "ai_review", "ai_pending", "ai_none"];
+
+// Backup-route filters: how else can we reach the school if the coach's email
+// fails? A "route" is a usable AD email (not just the coach's own address), the
+// coach's cell, or an X / Facebook link -- see backupRoute() in
+// lib/needsReviewEdit.js.
+const BACKUP_FILTERS = {
+  no_backup: { label: "No backup route", test: (s) => backupRoute(s).count === 0 },
+  has_ad: { label: "Has AD email", test: (s) => backupRoute(s).has.ad },
+};
+const BACKUP_FILTER_ORDER = ["no_backup", "has_ad"];
 
 // Schools flagged because their head-coach email hard-bounced (the HS Coach
 // Newsletter #1 send, 9/23/26) -- the flag's own note says so. Lets the queue
@@ -168,6 +178,106 @@ function SchoolSiteLink({ school }) {
   );
 }
 
+// The "how else can we reach them" strip under each school: the athletic
+// director's email, the coach's X and Facebook, each a link when we have it and
+// a grey "+ add" chip when we don't. Clicking any chip (or "edit") opens a small
+// form to add or fix them in place. Saving only changes those four fields -- it
+// never clears the school's flag or marks it verified. A school with none of
+// AD email / cell / X / Facebook gets a red "No backup route" tag.
+function BackupStrip({ school, onSave }) {
+  const r = backupRoute(school);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [d, setD] = useState({ ad_name: "", ad_email: "", hc_twitter: "", hc_facebook: "" });
+
+  const openForm = () => {
+    setD({
+      ad_name: school.ad_name || "",
+      ad_email: school.ad_email || "",
+      hc_twitter: school.hc_twitter || "",
+      hc_facebook: school.hc_facebook || "",
+    });
+    setErr("");
+    setOpen(true);
+  };
+  const submit = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      await onSave(school.id, d);
+      setOpen(false);
+    } catch (e) {
+      setErr(e.message || "Could not save.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const chip = { display: "inline-flex", alignItems: "center", gap: 4, padding: "1px 8px", borderRadius: 999, fontSize: 11.5, fontWeight: 600, textDecoration: "none", border: "1px solid transparent", lineHeight: 1.6 };
+  const have = { ...chip, color: "#1e7145", background: "#eaf6ee", borderColor: "#cfe6d7" };
+  const miss = { ...chip, color: "#7b8494", background: "#f3f4f6", borderColor: "#e2e5ea", cursor: "pointer", fontWeight: 500 };
+  const input = { width: "100%", fontSize: 12, padding: "3px 6px", border: "1px solid #cfd5de", borderRadius: 6, boxSizing: "border-box" };
+
+  return (
+    <div style={{ marginTop: 4 }}>
+      <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center" }}>
+        {r.adEmail ? (
+          <a href={`mailto:${r.adEmail}`} style={have} title={`Athletic director: ${school.ad_name || ""} ${r.adEmail}`.trim()}>
+            ✉ AD{school.ad_name ? `: ${school.ad_name}` : ""}
+          </a>
+        ) : school.ad_name ? (
+          <span style={{ ...miss, color: "#8a6100", background: "#fff7e0", borderColor: "#f0dfa8" }} onClick={openForm} title="We have the AD's name but no email — click to add it">
+            AD: {school.ad_name} (no email)
+          </span>
+        ) : (
+          <span style={miss} onClick={openForm} title="Add the athletic director">+ AD</span>
+        )}
+        {r.x ? (
+          <a href={r.x} target="_blank" rel="noopener noreferrer" style={have} title={r.x}>X ↗</a>
+        ) : (
+          <span style={miss} onClick={openForm} title="Add the coach's X (Twitter)">+ X</span>
+        )}
+        {r.fb ? (
+          <a href={r.fb} target="_blank" rel="noopener noreferrer" style={have} title={r.fb}>Facebook ↗</a>
+        ) : (
+          <span style={miss} onClick={openForm} title="Add a Facebook page">+ Facebook</span>
+        )}
+        {r.count === 0 && (
+          <span style={{ ...chip, color: "#b3261e", background: "#fdeeed", borderColor: "#f4c9c5" }} title="No AD email, cell, X or Facebook on file — the coach's email is the only way to reach this school.">
+            No backup route
+          </span>
+        )}
+        {!open && (
+          <button type="button" onClick={openForm} style={{ background: "none", border: "none", color: "#0b5fff", fontSize: 11.5, cursor: "pointer", padding: 0, textDecoration: "underline" }}>
+            edit
+          </button>
+        )}
+      </div>
+      {open && (
+        <div style={{ marginTop: 6, padding: 8, background: "#f8fafc", border: "1px solid #e2e5ea", borderRadius: 8, maxWidth: 340 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "84px 1fr", gap: "5px 8px", alignItems: "center", fontSize: 11.5, color: "#697386" }}>
+            <label>AD name</label>
+            <input style={input} value={d.ad_name} onChange={(e) => setD({ ...d, ad_name: e.target.value })} />
+            <label>AD email</label>
+            <input style={input} value={d.ad_email} onChange={(e) => setD({ ...d, ad_email: e.target.value })} placeholder="name@school.org" />
+            <label>Coach on X</label>
+            <input style={input} value={d.hc_twitter} onChange={(e) => setD({ ...d, hc_twitter: e.target.value })} placeholder="@handle or x.com link" />
+            <label>Facebook</label>
+            <input style={input} value={d.hc_facebook} onChange={(e) => setD({ ...d, hc_facebook: e.target.value })} placeholder="facebook.com/…" />
+          </div>
+          {err && <div style={{ color: "#b3261e", fontSize: 11.5, marginTop: 5 }}>{err}</div>}
+          <div style={{ marginTop: 7, display: "flex", gap: 6, alignItems: "center" }}>
+            <button className="btn btn-sm" onClick={submit} disabled={busy}>{busy ? "Saving…" : "Save contacts"}</button>
+            <button className="btn btn-sm" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
+            <span style={{ fontSize: 11, color: "#9aa1ab" }}>Doesn&apos;t clear the flag.</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function reasonOf(s) {
   if (!s.flagged_needs_review) return "never";
   const note = s.needs_review_note || "";
@@ -206,7 +316,7 @@ const LAST_STATE_KEY = "needsReviewLastState";
 const VIEW_KEY = "csdNeedsReview:v1";
 const VIEW_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const PRIORITY_ONLY_KEY = "csdNeedsReviewPriorityOnly";
-const VALID_FILTERS = ["all", "flagged", "bounce", ...REASON_ORDER, ...AI_FILTER_ORDER];
+const VALID_FILTERS = ["all", "flagged", "bounce", ...REASON_ORDER, ...AI_FILTER_ORDER, ...BACKUP_FILTER_ORDER];
 
 function readViewState(state) {
   try {
@@ -820,6 +930,21 @@ function NeedsReviewPageInner() {
     setEditErrors({});
   };
 
+  // Saves a school's backup contacts (AD name/email, coach's X, Facebook) through
+  // POST /api/admin/needs-review. Updates the row in place; the school stays in
+  // the queue with its flag untouched.
+  const saveBackup = async (schoolId, fields) => {
+    const res = await authedFetch("/api/admin/needs-review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ school_id: schoolId, fields }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || "Could not save these contacts.");
+    setSchools((prev) => prev.map((x) => (x.id === schoolId ? { ...x, ...json.school } : x)));
+    return json;
+  };
+
   // Saves one school through /api/admin/needs-review/save. A save that
   // clears the school drops it from the queue; one the server holds back
   // (a previous coach's email still on the record, a changed coach with no
@@ -916,8 +1041,13 @@ function NeedsReviewPageInner() {
   AI_FILTER_ORDER.forEach((k) => {
     aiCounts[k] = schools.filter(AI_FILTERS[k].test).length;
   });
+  const backupCounts = {};
+  BACKUP_FILTER_ORDER.forEach((k) => {
+    backupCounts[k] = schools.filter(BACKUP_FILTERS[k].test).length;
+  });
   const shownSchools = schools.filter((s) => {
     if (reasonFilter === "all") return true;
+    if (BACKUP_FILTERS[reasonFilter]) return BACKUP_FILTERS[reasonFilter].test(s);
     if (reasonFilter === "flagged") return reasonOf(s) !== "never";
     if (reasonFilter === "bounce") return isHardBounceFlag(s);
     if (AI_FILTERS[reasonFilter]) return AI_FILTERS[reasonFilter].test(s);
@@ -1088,6 +1218,16 @@ function NeedsReviewPageInner() {
                   {AI_FILTERS[k].label} ({aiCounts[k]})
                 </button>
               ))}
+              {BACKUP_FILTER_ORDER.filter((k) => backupCounts[k] > 0).map((k) => (
+                <button
+                  key={k}
+                  className={`btn btn-sm ${reasonFilter === k ? "btn-gold" : ""}`}
+                  onClick={() => setReasonFilter(k)}
+                  title={k === "no_backup" ? "Schools where the coach's email is the only way to reach them: no AD email, no cell, no X, no Facebook." : "Schools with an athletic director email on file that is not just the coach's own address."}
+                >
+                  {BACKUP_FILTERS[k].label} ({backupCounts[k]})
+                </button>
+              ))}
               {reasonFilter !== "all" && (
                 <span style={{ fontSize: 12, color: "#697386" }}>
                   Showing {shownSchools.length} of {schools.length}
@@ -1222,6 +1362,7 @@ function NeedsReviewPageInner() {
                       <div style={{ marginTop: 3 }}>
                         <SchoolSiteLink school={s} />
                       </div>
+                      <BackupStrip school={s} onSave={saveBackup} />
                       {s.flagged_needs_review && s.needs_review_note && (
                         <div style={{ fontSize: 11.5, color: "#8a6d3b", fontStyle: "italic", marginTop: 2, maxWidth: 340 }}>{s.needs_review_note}</div>
                       )}
