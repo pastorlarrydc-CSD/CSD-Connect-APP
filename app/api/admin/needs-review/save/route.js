@@ -1,6 +1,9 @@
 // app/api/admin/needs-review/save/route.js
 //
-// POST { school_id, fields: { hc_first_name, hc_last_name, hc_email, hc_office, hc_cell }, clear_email? }
+// POST { school_id, fields: { hc_first_name, hc_last_name, hc_email, hc_office, hc_cell,
+//        ad_name, ad_email, hc_twitter, hc_facebook }, clear_email? }
+// (the last four are the BACKUP contacts -- athletic director and the coach's
+// X / Facebook -- saved by the same click as the coach fields)
 //
 // Quick Fix from the Needs Review queue: the reviewer pulled up the school's
 // athletics site, fixed what was wrong (or fixed nothing), and pressed save.
@@ -21,7 +24,7 @@ import { getSupabaseRouteClient } from "@/lib/supabase/routeClient";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { NEEDS_REVIEW_CLEAR_FIELDS } from "@/lib/needsReview";
 import { assessCoachChange, emailFit } from "@/lib/coachEmailFit";
-import { EDIT_FIELDS, isValidEmail, priorLastFromNote } from "@/lib/needsReviewEdit";
+import { EDIT_FIELDS, BACKUP_FIELDS, isValidEmail, priorLastFromNote, normalizeXUrl, normalizeFacebookUrl } from "@/lib/needsReviewEdit";
 import { findSharedWarnings } from "@/lib/sharedEmail";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
@@ -54,7 +57,7 @@ export async function POST(req) {
     const admin = getSupabaseAdminClient();
     const { data: school, error: fetchErr } = await admin
       .from("schools")
-      .select("id,name,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,needs_review,needs_review_note")
+      .select("id,name,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,ad_name,ad_email,hc_twitter,hc_facebook,needs_review,needs_review_note")
       .eq("id", schoolId)
       .maybeSingle();
     if (fetchErr || !school) return NextResponse.json({ error: "School not found." }, { status: 404 });
@@ -67,6 +70,32 @@ export async function POST(req) {
       if (v.length > 200) return NextResponse.json({ error: `${f} is too long.` }, { status: 400 });
       if (v && v !== clean(school[f])) {
         if (f === "hc_email" && !isValidEmail(v)) return NextResponse.json({ error: `"${v}" doesn't look like an email address.` }, { status: 400 });
+        update[f] = v;
+        changes.push({ school_id: schoolId, field_name: f, old_value: school[f] || null, new_value: v, source: EDIT_SOURCE, changed_by: userData.user.id });
+      }
+    }
+    // Backup contacts (AD name/email, coach on X, Facebook): same "blank = leave
+    // as-is" rule, but each value is checked and tidied first (X handles become
+    // https://x.com/handle, Facebook links https://www.facebook.com/...).
+    for (const f of BACKUP_FIELDS) {
+      const raw = clean(fields[f]);
+      if (!raw) continue;
+      if (raw.length > 300) return NextResponse.json({ error: `${f} is too long.` }, { status: 400 });
+      let v = raw;
+      if (f === "ad_email") {
+        if (!isValidEmail(raw)) return NextResponse.json({ error: `AD email "${raw}" doesn't look like an email address.` }, { status: 400 });
+        const coachEmail = clean(update.hc_email !== undefined ? update.hc_email : school.hc_email).toLowerCase();
+        if (coachEmail && raw.toLowerCase() === coachEmail) {
+          return NextResponse.json({ error: "The AD email is the coach's own email. A backup should be the athletic director's separate address." }, { status: 400 });
+        }
+      } else if (f === "hc_twitter") {
+        v = normalizeXUrl(raw);
+        if (!v) return NextResponse.json({ error: `"${raw}" doesn't look like an X (Twitter) link or @handle.` }, { status: 400 });
+      } else if (f === "hc_facebook") {
+        v = normalizeFacebookUrl(raw);
+        if (!v) return NextResponse.json({ error: `"${raw}" doesn't look like a Facebook link.` }, { status: 400 });
+      }
+      if (v !== clean(school[f])) {
         update[f] = v;
         changes.push({ school_id: schoolId, field_name: f, old_value: school[f] || null, new_value: v, source: EDIT_SOURCE, changed_by: userData.user.id });
       }
@@ -148,7 +177,10 @@ export async function POST(req) {
       reason: holdReason,
       shared_email: sharedWith,
       changed: changes.map((c) => c.field_name),
-      school: { hc_first_name: next.hc_first_name, hc_last_name: next.hc_last_name, hc_email: next.hc_email, hc_office: next.hc_office, hc_cell: next.hc_cell },
+      school: {
+        hc_first_name: next.hc_first_name, hc_last_name: next.hc_last_name, hc_email: next.hc_email, hc_office: next.hc_office, hc_cell: next.hc_cell,
+        ad_name: next.ad_name || null, ad_email: next.ad_email || null, hc_twitter: next.hc_twitter || null, hc_facebook: next.hc_facebook || null,
+      },
     });
   } catch (err) {
     console.error("needs-review save error", err);
