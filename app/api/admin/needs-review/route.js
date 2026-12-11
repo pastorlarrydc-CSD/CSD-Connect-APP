@@ -4,6 +4,12 @@
 // GET  /api/admin/needs-review?state=TX     -> the still-outstanding review queue for one
 //                                              state (never_reviewed schools only), plus
 //                                              how many were confirmed today in that state
+// POST /api/admin/needs-review              -> { school_id, fields: { ad_name, ad_email,
+//                                              hc_twitter, hc_facebook } } saves a school's
+//                                              BACKUP CONTACTS (athletic director + coach's
+//                                              social links) from the queue. Blank = leave
+//                                              as-is. Never clears the needs_review flag or
+//                                              marks the school verified.
 //
 // Reads two views created directly in Supabase (school_review_status,
 // school_review_state_summary) -- see needs-review-db-views.sql. They define
@@ -24,6 +30,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseRouteClient } from "@/lib/supabase/routeClient";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { compareSuggestion, isFreshAiCheck, AI_TRUSTED_MODE, summarizeEvidence } from "@/lib/needsReviewAi";
+import { BACKUP_FIELDS, isValidEmail, normalizeXUrl, normalizeFacebookUrl } from "@/lib/needsReviewEdit";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
 const PRIORITY_STATES = ["TX", "FL", "GA", "CA", "OH", "IN"];
@@ -129,9 +136,9 @@ export async function GET(req) {
     const siteBySchool = new Map();
     for (let i = 0; i < schoolRows.length; i += 200) {
       const chunk = schoolRows.slice(i, i + 200).map((s) => s.id);
-      const { data: sites, error: sitesErr } = await admin.from("schools").select("id,athletics_url,website,addr1,addr2,zip,county,is_co_op").in("id", chunk);
+      const { data: sites, error: sitesErr } = await admin.from("schools").select("id,athletics_url,website,addr1,addr2,zip,county,is_co_op,ad_name,ad_email,hc_twitter,x_twitter,hc_facebook").in("id", chunk);
       if (sitesErr) throw sitesErr;
-      (sites || []).forEach((r) => siteBySchool.set(r.id, { athletics_url: r.athletics_url || null, website: r.website || null, addr1: r.addr1 || null, addr2: r.addr2 || null, zip: r.zip || null, county: r.county || null, is_co_op: r.is_co_op || null }));
+      (sites || []).forEach((r) => siteBySchool.set(r.id, { athletics_url: r.athletics_url || null, website: r.website || null, addr1: r.addr1 || null, addr2: r.addr2 || null, zip: r.zip || null, county: r.county || null, is_co_op: r.is_co_op || null, ad_name: r.ad_name || null, ad_email: r.ad_email || null, hc_twitter: r.hc_twitter || null, x_twitter: r.x_twitter || null, hc_facebook: r.hc_facebook || null }));
     }
     // What the AI found for a school, trimmed to what Quick Fix shows. Null when
     // there is no result, or it is older than AI_CHECK_MAX_AGE_DAYS.
@@ -159,7 +166,7 @@ export async function GET(req) {
       };
     };
     const schoolsWithAi = schoolRows.map((row) => {
-      const s = { ...row, ...(siteBySchool.get(row.id) || { athletics_url: null, website: null, addr1: null, addr2: null, zip: null, county: null, is_co_op: null }) };
+      const s = { ...row, ...(siteBySchool.get(row.id) || { athletics_url: null, website: null, addr1: null, addr2: null, zip: null, county: null, is_co_op: null, ad_name: null, ad_email: null, hc_twitter: null, x_twitter: null, hc_facebook: null }) };
       const it = aiBySchool.get(s.id);
       if (!it) return { ...s, ai_check: null };
       // Only re_verify runs count (see AI_TRUSTED_MODE) -- results from
@@ -199,5 +206,90 @@ export async function GET(req) {
   } catch (err) {
     console.error("needs-review GET error", err);
     return NextResponse.json({ error: "Could not load the Needs Review queue. Please try again." }, { status: 500 });
+  }
+}
+
+const BACKUP_SOURCE = "Needs-Review backup contacts - edited by hand";
+const cleanText = (v) => String(v == null ? "" : v).trim();
+
+export async function POST(req) {
+  try {
+    const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+    if (!token) return NextResponse.json({ error: "Not signed in." }, { status: 401 });
+
+    const supabase = getSupabaseRouteClient(token);
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (userErr || !userData?.user) return NextResponse.json({ error: "Not signed in." }, { status: 401 });
+
+    const { data: profile } = await supabase.from("profiles").select("role").eq("id", userData.user.id).maybeSingle();
+    if (!profile || !REVIEWER_ROLES.includes(profile.role)) {
+      return NextResponse.json({ error: "Only verification staff or a system admin can save changes from the Needs Review queue." }, { status: 403 });
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const schoolId = Number(body.school_id);
+    if (!schoolId) return NextResponse.json({ error: "school_id is required." }, { status: 400 });
+    const fields = body.fields && typeof body.fields === "object" ? body.fields : {};
+
+    const admin = getSupabaseAdminClient();
+    const { data: school, error: fetchErr } = await admin
+      .from("schools")
+      .select("id,hc_email,ad_name,ad_email,hc_twitter,hc_facebook")
+      .eq("id", schoolId)
+      .maybeSingle();
+    if (fetchErr || !school) return NextResponse.json({ error: "School not found." }, { status: 404 });
+
+    // Clean + validate each field; blank means "leave as-is".
+    const wanted = {};
+    for (const f of BACKUP_FIELDS) {
+      const raw = cleanText(fields[f]);
+      if (!raw) continue;
+      if (raw.length > 300) return NextResponse.json({ error: `${f} is too long.` }, { status: 400 });
+      if (f === "ad_email") {
+        if (!isValidEmail(raw)) return NextResponse.json({ error: `"${raw}" doesn't look like an email address.` }, { status: 400 });
+        if (raw.toLowerCase() === cleanText(school.hc_email).toLowerCase()) {
+          return NextResponse.json({ error: "That is the coach's own email. A backup should be the athletic director's separate address." }, { status: 400 });
+        }
+        wanted[f] = raw;
+      } else if (f === "hc_twitter") {
+        const x = normalizeXUrl(raw);
+        if (!x) return NextResponse.json({ error: `"${raw}" doesn't look like an X (Twitter) link or @handle.` }, { status: 400 });
+        wanted[f] = x;
+      } else if (f === "hc_facebook") {
+        const fb = normalizeFacebookUrl(raw);
+        if (!fb) return NextResponse.json({ error: `"${raw}" doesn't look like a Facebook link.` }, { status: 400 });
+        wanted[f] = fb;
+      } else {
+        wanted[f] = raw;
+      }
+    }
+
+    const update = {};
+    const changes = [];
+    for (const [f, v] of Object.entries(wanted)) {
+      if (v !== cleanText(school[f])) {
+        update[f] = v;
+        changes.push({ school_id: schoolId, field_name: f, old_value: school[f] || null, new_value: v, source: BACKUP_SOURCE, changed_by: userData.user.id });
+      }
+    }
+
+    if (changes.length > 0) {
+      // Plain field edits only: the needs_review flag and verification status
+      // are deliberately left alone.
+      const { error: updateErr } = await admin.from("schools").update(update).eq("id", schoolId);
+      if (updateErr) throw updateErr;
+      const { error: logErr } = await admin.from("school_change_log").insert(changes);
+      if (logErr) throw logErr;
+    }
+
+    const next = { ...school, ...update };
+    return NextResponse.json({
+      ok: true,
+      changed: changes.map((c) => c.field_name),
+      school: { ad_name: next.ad_name || null, ad_email: next.ad_email || null, hc_twitter: next.hc_twitter || null, hc_facebook: next.hc_facebook || null },
+    });
+  } catch (err) {
+    console.error("needs-review backup POST error", err);
+    return NextResponse.json({ error: "Could not save these contacts. Please try again." }, { status: 500 });
   }
 }
