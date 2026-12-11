@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
-import { EDIT_FIELDS, EDIT_LABELS, linkableUrl, staleEmailInfo, backupRoute } from "@/lib/needsReviewEdit";
+import { EDIT_FIELDS, EDIT_LABELS, BACKUP_FIELDS, BACKUP_LABELS, linkableUrl, staleEmailInfo, backupRoute } from "@/lib/needsReviewEdit";
 
 // Same six states Batch Coach-Info Discovery treats as priority recruiting
 // states (kept as a local const there too, so mirroring that here).
@@ -824,6 +824,9 @@ function NeedsReviewPageInner() {
     EDIT_FIELDS.forEach((f) => {
       draft[f] = (s[f] || "").toString();
     });
+    BACKUP_FIELDS.forEach((f) => {
+      draft[f] = (s[f] || "").toString();
+    });
     if (staleEmailInfo(s)) draft.hc_email = "";
     return draft;
   };
@@ -836,7 +839,10 @@ function NeedsReviewPageInner() {
     if (!d) return false;
     if (d.__clearEmail) return true;
     const base = draftFromSchool(s);
-    return EDIT_FIELDS.some((f) => (d[f] || "").trim() !== (base[f] || "").trim());
+    if (EDIT_FIELDS.some((f) => (d[f] || "").trim() !== (base[f] || "").trim())) return true;
+    // Backup boxes only count when the draft actually carries them (a draft
+    // saved in this browser before they existed has no such keys).
+    return BACKUP_FIELDS.some((f) => Object.prototype.hasOwnProperty.call(d, f) && (d[f] || "").trim() !== (base[f] || "").trim());
   };
   const toggleEdit = (s) => {
     if (isEditing(s)) {
@@ -959,7 +965,7 @@ function NeedsReviewPageInner() {
     });
     try {
       const fields = {};
-      EDIT_FIELDS.forEach((f) => {
+      [...EDIT_FIELDS, ...BACKUP_FIELDS].forEach((f) => {
         const v = (d[f] || "").trim();
         if (v) fields[f] = v;
       });
@@ -1608,6 +1614,22 @@ function NeedsReviewPageInner() {
                             </label>
                           ))}
                         </div>
+                        <div style={{ marginTop: 10, fontSize: 11.5, fontWeight: 600, color: "#697386" }}>
+                          Backup contacts — in case the coach&apos;s email can&apos;t be confirmed
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 8, marginTop: 4 }}>
+                          {BACKUP_FIELDS.map((f) => (
+                            <label key={f} style={{ fontSize: 11.5, color: "#697386" }}>
+                              {BACKUP_LABELS[f]}
+                              <input
+                                value={draft[f] || ""}
+                                onChange={(e) => updateDraft(s.id, f, e.target.value)}
+                                style={{ width: "100%", marginTop: 2, fontSize: 12.5 }}
+                                placeholder={f === "hc_twitter" ? "@handle or x.com link" : f === "hc_facebook" ? "facebook.com/…" : f === "ad_email" ? "name@school.org" : ""}
+                              />
+                            </label>
+                          ))}
+                        </div>
                         {stale && (
                           <label style={{ display: "block", marginTop: 8, fontSize: 12, color: "#8a6100" }}>
                             <input type="checkbox" checked={Boolean(draft.__clearEmail)} onChange={(e) => updateDraft(s.id, "__clearEmail", e.target.checked)} style={{ marginRight: 6 }} />
@@ -1626,7 +1648,7 @@ function NeedsReviewPageInner() {
                           <button className="btn btn-sm" disabled={saving || !!saveAllProgress} onClick={() => closeEdit(s.id)}>
                             Cancel
                           </button>
-                          <span style={{ fontSize: 11, color: "#9aa1ab" }}>Blank fields are left as they are.</span>
+                          <span style={{ fontSize: 11, color: "#9aa1ab" }}>Blank fields are left as they are. Saving marks this school reviewed.</span>
                         </div>
                       </td>
                     </tr>
