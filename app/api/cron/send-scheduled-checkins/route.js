@@ -189,9 +189,12 @@ export async function GET(req) {
     const { data: bo } = await admin.from("email_bounce_events").select("bounced_email,bounce_type,manually_confirmed_at").in("school_id", rows.map((r) => r.school_id));
     // An address you re-checked and confirmed on the Bounce Desk is not treated as bounced.
     const bounced = new Set((bo || []).filter((b) => b.bounce_type !== "soft" && !b.manually_confirmed_at).map((b) => normEmail(b.bounced_email)));
+    // A coach who already sent player data (or declined) is not emailed again.
+    const { data: pd } = await admin.from("school_player_data").select("school_id,status").in("school_id", rows.map((r) => r.school_id));
+    const gotSheet = new Set((pd || []).filter((p) => p.status === "received" || p.status === "declined").map((p) => p.school_id));
     rows = rows.filter((r) => {
       const a = normEmail(r.to_email);
-      const why = unsub.has(a) ? "unsubscribed" : bounced.has(a) ? "bounced" : null;
+      const why = gotSheet.has(r.school_id) ? "sheet_received" : unsub.has(a) ? "unsubscribed" : bounced.has(a) ? "bounced" : null;
       if (why) skippedNow.push({ id: r.id, why });
       return !why;
     });
