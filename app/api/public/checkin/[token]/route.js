@@ -120,6 +120,25 @@ export async function POST(req, { params }) {
       status: "pending",
     });
     if (error) throw error;
+    // A coach who pastes a link to their list has sent their sheet: mark the school received and keep it out of
+    // future sends. Best-effort only -- it must never stop the coach's answer from being saved.
+    if (kind === "sheets" && proposed.sheet_link) {
+      try {
+        const { data: had } = await admin.from("school_player_data").select("status").eq("school_id", send.school_id).maybeSingle();
+        if (!had) {
+          await admin.from("school_player_data").insert({
+            school_id: send.school_id,
+            status: "received",
+            received_on: new Date().toISOString().slice(0, 10),
+            how: "checkin_link",
+            notes: "Coach sent a link on the check-in page",
+          });
+        }
+        await admin.from("checkin_sends").update({ status: "skipped", skip_reason: "sheet_received" }).eq("school_id", send.school_id).eq("status", "queued");
+      } catch {
+        /* the table may be missing or the school already marked; ignore */
+      }
+    }
     // A list sent without any other answer still counts as a reply; it never overwrites an earlier answer.
     if (kind !== "sheets" || !send.response_kind) {
       await admin.from("checkin_sends").update({ response_kind: kind, responded_at: new Date().toISOString() }).eq("id", send.id);
