@@ -11,6 +11,9 @@
 // POST /api/admin/player-data
 //   { action: "set",   school_id, status, received_on, player_count, how, notes }
 //   { action: "clear", school_id }
+//   { action: "bulk_mark", text, apply }   paste emails (or coach names), one per line or comma-separated.
+//        apply=false -> preview: who matches, who does not.  apply=true -> mark the matches received and skip
+//        any check-in emails still queued for them.
 //
 // Reviewer-only (verifier / sysadmin). Admin client for the reads and writes; never changes the schools table.
 import { NextResponse } from "next/server";
@@ -169,12 +172,118 @@ export async function GET(req) {
   }
 }
 
+const EMAIL_RE = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+const MAX_LIST = 300;
+
+// Turn pasted text into entries: an email address, or (when a line has no "@") a coach name.
+function parseList(text) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of String(text || "").split(/[\n\r,;]+/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(EMAIL_RE);
+    if (m) {
+      const email = m[0].toLowerCase();
+      if (!seen.has(email)) { seen.add(email); out.push({ kind: "email", value: email, input: m[0] }); }
+    } else {
+      const name = line.replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+      if (name.length >= 3 && !seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); out.push({ kind: "name", value: name, input: name }); }
+    }
+  }
+  return out;
+}
+
+async function bulkMark(admin, user, body) {
+  const entries = parseList(body.text);
+  if (!entries.length) return NextResponse.json({ error: "Paste at least one email address or coach name." }, { status: 400 });
+  if (entries.length > MAX_LIST) return NextResponse.json({ error: `Please paste ${MAX_LIST} or fewer at a time.` }, { status: 400 });
+
+  const matched = [];
+  const unmatched = [];
+  const matchedIds = new Set();
+
+  // Emails: exact match (ignoring capitals) on the head-coach email.
+  const emails = entries.filter((e) => e.kind === "email");
+  const byEmail = new Map();
+  for (const part of chunk(emails, 40)) {
+    const orFilter = part.map((e) => `hc_email.ilike.${e.value}`).join(",");
+    const { data, error } = await admin.from("schools").select(SCHOOL_COLS).or(orFilter);
+    if (error) throw error;
+    for (const s of data || []) {
+      const key = String(s.hc_email || "").trim().toLowerCase();
+      if (!byEmail.has(key)) byEmail.set(key, []);
+      byEmail.get(key).push(s);
+    }
+  }
+  for (const e of emails) {
+    const hits = (byEmail.get(e.value) || []).filter((s) => !s.is_closed);
+    if (!hits.length) { unmatched.push({ input: e.input, reason: "No school has this head-coach email." }); continue; }
+    for (const s of hits) { matched.push({ input: e.input, by: "email", id: s.id, name: s.name, city: s.city, state: s.state, coach: [s.hc_first_name, s.hc_last_name].filter(Boolean).join(" ") }); matchedIds.add(s.id); }
+  }
+
+  // Names: first + last name must match exactly one open school.
+  for (const e of entries.filter((x) => x.kind === "name")) {
+    const parts = e.value.split(" ");
+    if (parts.length < 2) { unmatched.push({ input: e.input, reason: "Give a first and last name, or an email." }); continue; }
+    const first = parts[0].replace(/[\\%_,()]/g, " ").trim();
+    const last = parts[parts.length - 1].replace(/[\\%_,()]/g, " ").trim();
+    const { data, error } = await admin.from("schools").select(SCHOOL_COLS).eq("is_closed", false).ilike("hc_first_name", first).ilike("hc_last_name", last).limit(5);
+    if (error) throw error;
+    const hits = (data || []).filter((s) => String(s.hc_first_name || "").trim().toLowerCase() === first.toLowerCase() && String(s.hc_last_name || "").trim().toLowerCase() === last.toLowerCase());
+    if (hits.length === 1) {
+      const s = hits[0];
+      matched.push({ input: e.input, by: "name", id: s.id, name: s.name, city: s.city, state: s.state, coach: [s.hc_first_name, s.hc_last_name].filter(Boolean).join(" ") });
+      matchedIds.add(s.id);
+    } else {
+      unmatched.push({ input: e.input, reason: hits.length === 0 ? "No coach with this name." : "More than one coach has this name. Use their email." });
+    }
+  }
+
+  // What is already marked.
+  const ids = Array.from(matchedIds);
+  const existing = new Map();
+  for (const part of chunk(ids, IN_CHUNK)) {
+    const { data, error } = await admin.from("school_player_data").select("school_id,status").in("school_id", part);
+    if (error) throw error;
+    for (const r of data || []) existing.set(r.school_id, r.status);
+  }
+  const rows = matched.map((m) => ({ ...m, already: existing.get(m.id) === "received" }));
+  const toMark = ids.filter((id) => existing.get(id) !== "received");
+
+  if (!body.apply) {
+    return NextResponse.json({ ok: true, preview: true, matched: rows, unmatched, to_mark: toMark.length, already_marked: ids.length - toMark.length });
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const nowIso = new Date().toISOString();
+  const markRows = toMark.map((id) => ({
+    school_id: id, status: "received", received_on: today, player_count: null, how: null,
+    notes: "Marked received from a pasted list", marked_by: user.id, updated_at: nowIso,
+  }));
+  for (const part of chunk(markRows, 100)) {
+    const { error } = await admin.from("school_player_data").upsert(part, { onConflict: "school_id" });
+    if (error) throw error;
+  }
+  // Take them out of any check-in campaign that has not sent to them yet.
+  let skipped = 0;
+  for (const part of chunk(ids, IN_CHUNK)) {
+    const { data, error } = await admin.from("checkin_sends").update({ status: "skipped", skip_reason: "sheet_received" }).in("school_id", part).eq("status", "queued").select("id");
+    if (error) throw error;
+    skipped += (data || []).length;
+  }
+  return NextResponse.json({ ok: true, applied: true, marked: toMark.length, already_marked: ids.length - toMark.length, skipped_emails: skipped, unmatched });
+}
+
 export async function POST(req) {
   try {
     const auth = await authorize(req);
     if (auth.error) return auth.error;
     const admin = getSupabaseAdminClient();
     const body = await req.json().catch(() => ({}));
+
+    if (body.action === "bulk_mark") return await bulkMark(admin, auth.user, body);
+
     const schoolId = Number(body.school_id);
     if (!Number.isFinite(schoolId) || schoolId <= 0) return NextResponse.json({ error: "Unknown school." }, { status: 400 });
     const { data: school, error: sErr } = await admin.from("schools").select("id").eq("id", schoolId).maybeSingle();
