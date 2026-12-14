@@ -261,8 +261,8 @@ export default function CheckinSchedulePage() {
     setSched((s) => ({
       ...s,
       days: [1, 2, 3, 4, 5],
-      start_hour: 9,
-      end_hour: 12,
+      start_hour: 6,
+      end_hour: 10,
       ramp: { ...s.ramp, on: true, start: 100, growth: 25, max: 200 },
       breaker: { on: true, stop_pct: 6, slow_pct: 4, min_sample: 30 },
     }));
@@ -348,7 +348,7 @@ export default function CheckinSchedulePage() {
       <div className="card" style={{ ...card, background: "#f2f7ff" }}>
         <strong>Pre-Christmas plan, one click</strong>
         <div style={hint}>
-          Mon to Fri, 9am to noon in each coach's time zone. The daily allowance starts at 100 and grows 25% on each day that sends, up to 200. The bounce breaker is on. Ohio and Indiana go first (seasons over), Florida, Georgia and California start Dec 14 (after their state finals), Texas waits until January.
+          Mon to Fri, 6am to 10am in each coach's time zone. The daily allowance starts at 100 and grows 25% on each day that sends, up to 200. The bounce breaker is on. Ohio and Indiana go first (seasons over), Florida, Georgia and California start Dec 14 (after their state finals), Texas waits until January.
         </div>
         <button type="button" className="btn btn-sm btn-primary" onClick={usePlan}>Fill in the plan</button>
       </div>
