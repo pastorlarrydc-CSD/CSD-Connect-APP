@@ -104,6 +104,13 @@ async function plan(admin, state, includeNeedsReview) {
     if (error) throw error;
     for (const e of data || []) unsub.add(normEmail(e.email));
   }
+  // Schools marked "received" (or "declined") in the player-data tracker are never emailed again.
+  const gotSheet = new Set();
+  for (const part of chunk(schoolIds, IN_CHUNK)) {
+    const { data, error } = await admin.from("school_player_data").select("school_id,status").in("school_id", part);
+    if (error) break;
+    for (const e of data || []) if (e.status === "received" || e.status === "declined") gotSheet.add(e.school_id);
+  }
   const since = new Date(Date.now() - RECENT_DAYS * 86400000).toISOString();
   const recent = new Set();
   for (const part of chunk(schoolIds, IN_CHUNK)) {
@@ -123,6 +130,7 @@ async function plan(admin, state, includeNeedsReview) {
     const addr = normEmail(p.to);
     let skip = null;
     if (p.s.is_closed) skip = "closed";
+    else if (gotSheet.has(p.s.id)) skip = "sheet_received";
     else if (!addr) skip = p.reason || "no_email";
     else if (unsub.has(addr)) skip = "unsubscribed";
     else if (bounced.has(addr)) skip = "bounced";
@@ -532,9 +540,12 @@ export async function POST(req) {
         const { data: bo } = await admin.from("email_bounce_events").select("bounced_email,bounce_type,manually_confirmed_at").in("school_id", rows.map((r) => r.school_id));
         // An address you re-checked and confirmed on the Bounce Desk is not treated as bounced.
         const bounced = new Set((bo || []).filter((b) => b.bounce_type !== "soft" && !b.manually_confirmed_at).map((b) => normEmail(b.bounced_email)));
+        // A coach who already sent player data (or declined) is not emailed again.
+        const { data: pd } = await admin.from("school_player_data").select("school_id,status").in("school_id", rows.map((r) => r.school_id));
+        const gotSheet = new Set((pd || []).filter((p) => p.status === "received" || p.status === "declined").map((p) => p.school_id));
         rows = rows.filter((r) => {
           const a = normEmail(r.to_email);
-          const why = unsub.has(a) ? "unsubscribed" : bounced.has(a) ? "bounced" : null;
+          const why = gotSheet.has(r.school_id) ? "sheet_received" : unsub.has(a) ? "unsubscribed" : bounced.has(a) ? "bounced" : null;
           if (why) skippedNow.push({ id: r.id, why });
           return !why;
         });
