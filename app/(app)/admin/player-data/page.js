@@ -156,6 +156,98 @@ function Row({ r, busy, onSet, onClear }) {
   );
 }
 
+function PasteBox({ authedFetch, onDone }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [result, setResult] = useState(null);
+
+  async function run(apply) {
+    setBusy(true);
+    setErr("");
+    if (!apply) setResult(null);
+    try {
+      const res = await authedFetch("/api/admin/player-data", { method: "POST", body: JSON.stringify({ action: "bulk_mark", text, apply }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Could not check the list.");
+      if (apply) {
+        setResult(j);
+        setPreview(null);
+        setText("");
+        onDone();
+      } else {
+        setPreview(j);
+      }
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card" style={{ padding: "12px 14px", marginBottom: 12 }}>
+      <h3 style={{ margin: "0 0 4px" }}>Mark a list as received</h3>
+      <p style={{ fontSize: 12.5, color: "#697386", margin: "0 0 8px" }}>
+        Paste the coaches who sent their sheets — head-coach emails (or a coach name, first and last), one per line or separated by commas. Check the list first; nothing is saved until you click Mark.
+        Marked schools are never emailed again, and any check-in email still waiting for them is taken out of the queue.
+      </p>
+      <textarea
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          setPreview(null);
+        }}
+        rows={5}
+        placeholder={"coach@school.k12.ga.us\nanother@district.org\nFirst Last"}
+        style={{ width: "100%", border: "1px solid #dde1e7", borderRadius: 7, padding: 8, fontSize: 13, fontFamily: "inherit" }}
+      />
+      <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+        <button type="button" className="btn btn-sm" disabled={busy || !text.trim()} onClick={() => run(false)}>
+          {busy && !preview ? "Checking…" : "Check the list"}
+        </button>
+        {preview && preview.to_mark > 0 && (
+          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => run(true)}>
+            {busy ? "Saving…" : `Mark ${preview.to_mark} as received`}
+          </button>
+        )}
+      </div>
+      {err && <div className="notice danger" style={{ marginTop: 8 }}>{err}</div>}
+      {preview && (
+        <div style={{ marginTop: 10, fontSize: 13 }}>
+          <div>
+            <strong>{preview.matched.length}</strong> matched ({preview.to_mark} to mark{preview.already_marked ? `, ${preview.already_marked} already marked received` : ""}) ·{" "}
+            <strong style={{ color: preview.unmatched.length ? "#b3261e" : undefined }}>{preview.unmatched.length}</strong> not found
+          </div>
+          {preview.matched.length > 0 && (
+            <div style={{ marginTop: 6, maxHeight: 220, overflow: "auto", border: "1px solid #eef0f4", borderRadius: 7, padding: "6px 10px" }}>
+              {preview.matched.map((m, i) => (
+                <div key={`${m.id}-${i}`} style={{ color: m.already ? "#697386" : undefined }}>
+                  {m.name} · {m.city}, {m.state} — {m.coach || "no coach on file"}
+                  {m.by === "name" ? " (matched by name)" : ""}
+                  {m.already ? " (already received)" : ""}
+                </div>
+              ))}
+            </div>
+          )}
+          {preview.unmatched.length > 0 && (
+            <div style={{ marginTop: 6, color: "#b3261e" }}>
+              Not found: {preview.unmatched.map((u) => `${u.input} (${u.reason})`).join(" · ")}
+            </div>
+          )}
+        </div>
+      )}
+      {result && (
+        <div className="notice info" style={{ marginTop: 10 }}>
+          Marked {result.marked} as received{result.already_marked ? `, ${result.already_marked} were already marked` : ""}. {result.skipped_emails} waiting check-in email{result.skipped_emails === 1 ? "" : "s"} taken out of the queue.
+          {result.unmatched?.length ? ` ${result.unmatched.length} not found.` : ""}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function PlayerDataPage() {
   const supabase = getSupabaseBrowserClient();
   const { profile } = useAuth();
@@ -270,6 +362,8 @@ export default function PlayerDataPage() {
           {error}
         </div>
       )}
+
+      <PasteBox authedFetch={authedFetch} onDone={load} />
 
       {sm && (
         <div className="card" style={{ padding: "10px 14px", marginBottom: 12 }}>
