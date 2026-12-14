@@ -870,6 +870,37 @@ export default function ProspectDetailPage() {
             <p style={{ margin: 0, fontSize: 13.5 }}>{prospect.coach_evaluation || <span className="empty-state">No evaluation submitted.</span>}</p>
           </div>
 
+          {(prospect.hc_rating || prospect.scout_rating || prospect.best_rating || prospect.strengths || prospect.weaknesses || prospect.scout_comments || prospect.combine_stats || prospect.x_profile || prospect.x_followers || prospect.hudl_team_url || prospect.sheet_source) && (
+            <div className="card" style={{ marginBottom: 14 }}>
+              <h3>Scouting Sheet Details</h3>
+              <div className="kv">
+                {prospect.hc_rating && (<><div className="k">HC Rating</div><div className="v">{prospect.hc_rating}</div></>)}
+                {prospect.scout_rating && (<><div className="k">Scout Rating</div><div className="v">{prospect.scout_rating}</div></>)}
+                {prospect.best_rating && (<><div className="k">Best Rating</div><div className="v">{prospect.best_rating}</div></>)}
+                {prospect.strengths && (<><div className="k">Strengths</div><div className="v">{prospect.strengths}</div></>)}
+                {prospect.weaknesses && (<><div className="k">Weaknesses</div><div className="v">{prospect.weaknesses}</div></>)}
+                {prospect.scout_comments && (<><div className="k">Scout Comments</div><div className="v">{prospect.scout_comments}</div></>)}
+                {prospect.combine_stats && (<><div className="k">Combine Stats</div><div className="v">{prospect.combine_stats}</div></>)}
+                {prospect.x_profile && (<><div className="k">X Handle</div><div className="v">{prospect.x_profile}</div></>)}
+                {(prospect.x_views || prospect.x_following || prospect.x_followers) && (
+                  <>
+                    <div className="k">X Stats</div>
+                    <div className="v">
+                      {[prospect.x_views && `${prospect.x_views} views`, prospect.x_following && `${prospect.x_following} following`, prospect.x_followers && `${prospect.x_followers} followers`].filter(Boolean).join(" · ")}
+                    </div>
+                  </>
+                )}
+                {prospect.hudl_team_url && (
+                  <>
+                    <div className="k">Hudl Team</div>
+                    <div className="v"><a href={prospect.hudl_team_url} target="_blank" rel="noopener noreferrer">{prospect.hudl_team_url}</a></div>
+                  </>
+                )}
+                {prospect.sheet_source && (<><div className="k">Source</div><div className="v">{prospect.sheet_source}</div></>)}
+              </div>
+            </div>
+          )}
+
           <div className="card" style={{ marginBottom: 14 }}>
             <h3>Events</h3>
             <p style={{ fontSize: 12.5, color: "#697386", marginTop: -4 }}>
