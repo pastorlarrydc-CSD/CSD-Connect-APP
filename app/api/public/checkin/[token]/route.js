@@ -7,6 +7,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { validEmail, SHEET_YEARS, isAdAsk } from "@/lib/checkin";
+import { normalizeXUrl, normalizeFacebookUrl } from "@/lib/needsReviewEdit";
 
 const MAX = 200;
 const MAX_NOTE = 800;
@@ -80,6 +81,17 @@ export async function POST(req, { params }) {
       if (!v) continue;
       if (!validEmail(v)) return NextResponse.json({ error: "One of the email addresses doesn't look right." }, { status: 400 });
       proposed[f] = v.toLowerCase();
+    }
+    // The coach's X and Facebook, optional. Kept as clean links so a reviewer can use them as they are.
+    if (s(p.hc_twitter)) {
+      const x = normalizeXUrl(s(p.hc_twitter));
+      if (!x) return NextResponse.json({ error: "That X (Twitter) handle doesn't look right. Try @CoachName, or leave it blank." }, { status: 400 });
+      proposed.hc_twitter = x;
+    }
+    if (s(p.hc_facebook, MAX_LINK)) {
+      const fb = normalizeFacebookUrl(s(p.hc_facebook, MAX_LINK));
+      if (!fb) return NextResponse.json({ error: "That Facebook link doesn't look right. Paste the page's web address, or leave it blank." }, { status: 400 });
+      proposed.hc_facebook = fb;
     }
     if (kind === "sheets") {
       let v = s(p.sheet_link, MAX_LINK);
