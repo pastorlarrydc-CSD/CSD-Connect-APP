@@ -13,12 +13,18 @@
 // No AI and no guessing: see lib/staffEmailFinder.js. Read-only -- it NEVER
 // writes to the database. The reviewer clicks "Use this" and saves through
 // Quick Fix like any other edit.
+//
+// It also looks for the coach's X (Twitter) and Facebook: two extra searches aimed at the coach on each platform,
+// plus any X / Facebook address printed on the school's own pages. Each link comes back as a SUGGESTION with the
+// search result's title and snippet and flags for "coach's last name appears" and "school name appears"
+// (lib/socialFromSearch.js). Nothing is ever applied automatically.
 import { NextResponse } from "next/server";
 import { getSupabaseRouteClient } from "@/lib/supabase/routeClient";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { withProtocol } from "@/lib/schoolRecheck";
 import { fetchPageText, searchWeb, findDirectoryPage, isLowValueDirectoryDomain, serperLocationForState } from "@/lib/coachInfoLookup";
 import { findCoachEmailCandidates, inferEmailPattern, extractEmails } from "@/lib/staffEmailFinder";
+import { socialFromResults, socialFromPageText, mergeSocial } from "@/lib/socialFromSearch";
 
 export const maxDuration = 45;
 
@@ -75,6 +81,7 @@ export async function POST(req) {
     const serperKey = process.env.SERPER_API_KEY;
     const location = serperLocationForState(school.state);
     const coachName = `${first} ${last}`.trim();
+    const socialSearch = { x: [], facebook: [] };
 
     // Page text collected so far: { label, url, text }
     const pages = [];
@@ -101,7 +108,16 @@ export async function POST(req) {
       const siteRoot = rootOf(hostOf(websiteUrl) || hostOf(athleticsUrl) || onFileEmailHost);
       const queries = [`"${coachName}" ${school.name} ${school.city || ""} ${school.state || ""} football coach email`];
       if (siteRoot) queries.push(`"${last}" football coach email site:${siteRoot}`);
-      const resultSets = await Promise.all(queries.map((q) => searchWeb(q, serperKey, location)));
+      const socialQueries = [
+        `"${coachName}" ${school.name} ${school.state || ""} football coach (site:x.com OR site:twitter.com)`,
+        `"${coachName}" ${school.name} ${school.state || ""} football coach site:facebook.com`,
+      ];
+      const [resultSets, socialSets] = await Promise.all([
+        Promise.all(queries.map((q) => searchWeb(q, serperKey, location))),
+        Promise.all(socialQueries.map((q) => searchWeb(q, serperKey, location).catch(() => []))),
+      ]);
+      socialSearch.x = socialSets[0] || [];
+      socialSearch.facebook = socialSets[1] || [];
       const seen = new Set(pages.map((p) => p.url));
       const toFetch = [];
       for (const results of resultSets) {
@@ -137,6 +153,14 @@ export async function POST(req) {
       .slice(0, 5)
       .map((c) => ({ ...c, same_as_on_file: Boolean(onFile) && c.email.toLowerCase() === onFile }));
 
+    // 3b) X and Facebook: search results aimed at this coach, plus any link printed on the school's own pages.
+    const socialCtx = { first, last, schoolName: school.name };
+    const social = mergeSocial([
+      socialFromResults(socialSearch.x, "x", socialCtx),
+      socialFromResults(socialSearch.facebook, "facebook", socialCtx),
+      ...pages.filter((p) => p.label !== "search snippet").map((p) => socialFromPageText(p.text, p.label, socialCtx)),
+    ]);
+
     // 4) A pattern hint (never a candidate) when nothing was found.
     const allText = pages.map((p) => p.text).join("\n");
     const hint = candidates.some((c) => c.strength === "strong") ? null : inferEmailPattern(allText, domainHints);
@@ -144,6 +168,7 @@ export async function POST(req) {
     return NextResponse.json({
       coach: coachName,
       candidates,
+      social,
       pages_checked: checked.filter((c) => c.label !== "search snippet").slice(0, 10),
       emails_seen_on_pages: new Set(pages.flatMap((p) => extractEmails(p.text).map((e) => e.email.toLowerCase()))).size,
       pattern_hint: hint
