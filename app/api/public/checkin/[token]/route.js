@@ -101,7 +101,7 @@ export async function POST(req, { params }) {
     // the address that just bounced.
     if (isAdAsk(send.snapshot) && kind === "update") {
       if (!proposed.hc_email) return NextResponse.json({ error: "Please enter the head coach's email address." }, { status: 400 });
-      const dead = String(send.snapshot.bounced_email || "").toLowerCase();
+      const dead = send.snapshot.vacant ? "" : String(send.snapshot.bounced_email || "").toLowerCase();
       if (dead && proposed.hc_email === dead) {
         return NextResponse.json({ error: "That is the address that didn't work. Is there another email the coach checks?" }, { status: 400 });
       }
