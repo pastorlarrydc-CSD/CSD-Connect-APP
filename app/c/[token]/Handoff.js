@@ -22,8 +22,8 @@ export default function Handoff({ token, data }) {
   const snap = data.snapshot || {};
   const startsAsCoach = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("by") === "coach";
   const [who, setWho] = useState(startsAsCoach ? "coach" : "ad");
-  const [first, setFirst] = useState(snap.hc_first_name || "");
-  const [last, setLast] = useState(snap.hc_last_name || "");
+  const [first, setFirst] = useState(snap.vacant ? "" : snap.hc_first_name || "");
+  const [last, setLast] = useState(snap.vacant ? "" : snap.hc_last_name || "");
   const [email, setEmail] = useState("");
   const [cell, setCell] = useState("");
   const [noFootball, setNoFootball] = useState(false);
@@ -41,8 +41,8 @@ export default function Handoff({ token, data }) {
 
   const school = snap.school_name || "your school";
   const where = [snap.city, snap.state].filter(Boolean).join(", ");
-  const coachOnFile = [snap.hc_first_name, snap.hc_last_name].filter(Boolean).join(" ");
-  const dead = String(snap.bounced_email || "").toLowerCase();
+  const coachOnFile = snap.vacant ? "" : [snap.hc_first_name, snap.hc_last_name].filter(Boolean).join(" ");
+  const dead = snap.vacant ? "" : String(snap.bounced_email || "").toLowerCase();
   const asCoach = who === "coach";
   const forwardUrl = typeof window !== "undefined" ? `${window.location.origin}/c/${token}?by=coach` : "";
   const mailto = `mailto:?subject=${encodeURIComponent(`${school}: your football contact info`)}&body=${encodeURIComponent(
