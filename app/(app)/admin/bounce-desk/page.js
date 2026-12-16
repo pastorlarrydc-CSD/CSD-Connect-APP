@@ -19,6 +19,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 
 const n = (x) => Number(x || 0).toLocaleString("en-US");
+const VACANT_SOURCE = "Head Coach Unassigned (vacant)";
 const STAGES = [
   { key: "open", label: "Open", color: "#b3261e", hint: "Still has the address that bounced" },
   { key: "fixed", label: "Fixed", color: "#b8860b", hint: "New address saved, not emailed yet" },
@@ -177,7 +178,7 @@ export default function BounceDeskPage() {
     const rows = (data?.rows || []).filter((r) => r.stage === "open");
     const head = ["School", "City", "State", "Coach", "Bounced address", "Why", "Coach cell", "School office", "AD", "AD email", "Athletics site"];
     const lines = [head.join(",")].concat(
-      rows.map((r) => [r.school, r.city, r.state, r.coach, r.bounced_email, r.reason.headline, r.hc_cell, r.hc_office, r.ad_name, r.ad_email, r.athletics_url].map(csvCell).join(","))
+      rows.map((r) => [r.school, r.city, r.state, r.vacant ? "" : r.coach, r.vacant ? "" : r.bounced_email, r.reason.headline, r.hc_cell, r.hc_office, r.ad_name, r.ad_email, r.athletics_url].map(csvCell).join(","))
     );
     const blob = new Blob([lines.join("\n")], { type: "text/csv" });
     const a = document.createElement("a");
@@ -257,6 +258,14 @@ export default function BounceDeskPage() {
                   <span style={{ color }}>{label}</span>
                 </button>
               ))}
+              {(() => {
+                const v = (data?.sources || []).find((s) => s.name === VACANT_SOURCE);
+                return v ? (
+                  <button type="button" className="btn btn-sm" onClick={() => { setSource(VACANT_SOURCE); setStage("open"); setAskF("all"); setState(""); setQ(""); }} style={source === VACANT_SOURCE ? { outline: "2px solid #8a6a12" } : {}}>
+                    <span style={{ color: "#8a6a12" }}>Head Coach Unassigned ({n(v.n)})</span>
+                  </button>
+                ) : null;
+              })()}
               <button type="button" className="btn btn-sm btn-primary" disabled={!!busy} onClick={() => askBulk(true)}>{busy === "bulk" ? "Checking..." : "Ask the ADs for the open rows shown"}</button>
             </div>
             {bulk && (
@@ -396,7 +405,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
       .then((j) => {
         setInfo(j);
         setForm({
-          hc_first_name: j.school.hc_first_name, hc_last_name: j.school.hc_last_name, hc_cell: j.school.hc_cell, hc_office: j.school.hc_office,
+          hc_first_name: r.vacant ? "" : j.school.hc_first_name, hc_last_name: r.vacant ? "" : j.school.hc_last_name, hc_cell: j.school.hc_cell, hc_office: j.school.hc_office,
           ad_name: j.school.ad_name, ad_email: r.field === "ad_email" ? "" : j.school.ad_email,
           email: r.stage === "open" ? "" : r.current_email,
         });
@@ -435,10 +444,12 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
     // Adding just the AD (name and/or email) is allowed with the email box left empty; the bounced address is then left alone.
     const s0 = (info && info.school) || {};
     const adChanged = clean(form.ad_name) !== clean(s0.ad_name) || (r.field !== "ad_email" && clean(form.ad_email) !== clean(s0.ad_email));
+    // A vacant school keeps "Head Coach Unassigned" until a real name is typed (blank boxes must not wipe it).
+    if (r.vacant && !clean(form.hc_first_name) && !clean(form.hc_last_name)) { delete fields.hc_first_name; delete fields.hc_last_name; }
     if (!emailBlank) fields[r.field] = form.email;
     if (r.field !== "ad_email") fields.ad_email = form.ad_email;
     if (emailBlank && !adChanged) return onError("Type or pick the new email address first, or use \"No working address\". To add only the athletic director, fill in the AD name and AD email and save.");
-    if (!emailBlank && r.stage === "open" && clean(form.email).toLowerCase() === r.bounced_email) return onError("That is the same address that bounced. If you checked and it is correct, use \"This address is correct: keep it\".");
+    if (!emailBlank && r.stage === "open" && !r.vacant && clean(form.email).toLowerCase() === r.bounced_email) return onError("That is the same address that bounced. If you checked and it is correct, use \"This address is correct: keep it\".");
     setSaving(true);
     try {
       const j = await post("save", { school_id: r.school_id, field: r.field, bounced: r.bounced_email, how, fields });
@@ -527,8 +538,12 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
         <div style={{ flex: "1 1 260px", minWidth: 0 }}>
           <div style={{ fontWeight: 700 }}>{r.school} <span style={{ fontWeight: 500, color: "#697386" }}>· {r.city ? `${r.city}, ` : ""}{r.state}</span></div>
           <div style={{ fontSize: 12.5, color: "#3c4658" }}>
-            {r.field === "ad_email" ? `AD ${r.ad_name || ""}` : r.coach || "No coach name"} ·{" "}
-            <span style={{ textDecoration: "line-through", color: "#93261e" }}>{r.bounced_email}</span>
+            {r.field === "ad_email" ? `AD ${r.ad_name || ""}` : r.vacant ? "No head coach on file" : r.coach || "No coach name"} ·{" "}
+            {r.vacant ? (
+              <span style={{ color: "#8a6a12" }}>{r.bounced_email ? `old address ${r.bounced_email} may belong to a former coach` : "no email on file"}</span>
+            ) : (
+              <span style={{ textDecoration: "line-through", color: "#93261e" }}>{r.bounced_email}</span>
+            )}
             {r.stage !== "open" && <> → <strong>{r.current_email}</strong></>}
           </div>
         </div>
@@ -554,6 +569,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                 <div><strong>{r.reason.headline}.</strong> {info.reason_meaning}</div>
                 {info.reason_todo && <div style={{ color: "#3c4658" }}>{info.reason_todo}</div>}
                 {r.is_closed && <div style={{ color: "#93261e" }}>This school is marked closed.</div>}
+                {!r.vacant && (
                 <div style={{ marginTop: 4, color: info.bounced_domain_has_mail_server === false ? "#93261e" : "#697386" }}>
                   {info.bounced_domain_has_mail_server === false
                     ? `${r.domain} has no mail server. The domain is mistyped, retired, or the school moved to a new one.`
@@ -562,6 +578,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                     : `Could not check ${r.domain}.`}
                   {info.diagnosis.map((d) => ` ${d}`)}
                 </div>
+                )}
                 {info.insight && <div style={{ marginTop: 4, color: "#1c4f8f" }}>{info.insight}</div>}
               </div>
 
@@ -682,8 +699,8 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                     </select>
                   </label>
                   <button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving..." : "Save the correction"}</button>
-                  {r.stage === "open" && <button type="button" className="btn btn-sm" disabled={saving} onClick={keepIt}>This address is correct: keep it</button>}
-                  {r.stage === "open" && <button type="button" className="btn btn-danger btn-sm" disabled={saving} onClick={removeIt}>No working address: remove it</button>}
+                  {r.stage === "open" && !r.vacant && <button type="button" className="btn btn-sm" disabled={saving} onClick={keepIt}>This address is correct: keep it</button>}
+                  {r.stage === "open" && !r.vacant && <button type="button" className="btn btn-danger btn-sm" disabled={saving} onClick={removeIt}>No working address: remove it</button>}
                 </div>
                 <div style={{ fontSize: 12, color: "#697386", marginTop: 6 }}>
                   Saving logs every change in the school's history. A guess is marked unverified. The new address is emailed only after you queue it and send from Check-in Emails. If it bounces too, it lands back here.
