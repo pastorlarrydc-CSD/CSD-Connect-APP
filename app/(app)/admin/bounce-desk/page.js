@@ -9,6 +9,9 @@
 //   * "Ask the AD": when a coach uses a personal email, the school's athletic director can tell us who
 //     the coach is and which email to use. The button queues a short email to the AD (it sends nothing
 //     by itself); the AD's one-minute answer comes back onto the row, ready to use.
+//   * Every row shows the OTHER ways to reach the school (AD email, coach cell, school office, coach X,
+//     Facebook), and the Fix panel can save the coach's X and Facebook or mark "no social media found".
+//     A filter shows the schools with no other way in, or no social media looked up yet.
 //   * A fixed address moves along: Open -> Fixed -> Queued -> Re-sent. Queueing sends nothing; real
 //     sending still happens from Check-in Emails, in small batches.
 //
@@ -60,6 +63,7 @@ export default function BounceDeskPage() {
   const [source, setSource] = useState("checkin");
   const [sort, setSort] = useState("recent");
   const [askF, setAskF] = useState("all");
+  const [routeF, setRouteF] = useState("all");
   const [bulk, setBulk] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -91,7 +95,7 @@ export default function BounceDeskPage() {
     setLoading(true);
     setError("");
     try {
-      const qs = new URLSearchParams({ source, stage, state, q: qLive, sort, ask: askF });
+      const qs = new URLSearchParams({ source, stage, state, q: qLive, sort, ask: askF, route: routeF });
       const res = await authedFetch(`/api/admin/bounce-desk?${qs.toString()}`);
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Could not load the list.");
@@ -101,7 +105,7 @@ export default function BounceDeskPage() {
     } finally {
       setLoading(false);
     }
-  }, [authedFetch, source, stage, state, qLive, sort, askF]);
+  }, [authedFetch, source, stage, state, qLive, sort, askF, routeF]);
 
   useEffect(() => {
     if (canReview) load();
@@ -355,6 +359,14 @@ export default function BounceDeskPage() {
           </select>
         </div>
         <div className="field">
+          <label>Other ways in</label>
+          <select value={routeF} onChange={(e) => { setRouteF(e.target.value); if (e.target.value !== "all") setStage("open"); }}>
+            <option value="all">All</option>
+            <option value="none">No other way in ({n(data?.route_counts?.none)})</option>
+            <option value="nosocial">No X or Facebook looked up yet ({n(data?.route_counts?.nosocial)})</option>
+          </select>
+        </div>
+        <div className="field">
           <label>Where it bounced</label>
           <select value={source} onChange={(e) => setSource(e.target.value)}>
             <option value="checkin">Check-in emails (Resend)</option>
@@ -388,6 +400,31 @@ function Chip({ text, fg, bg }) {
   return <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: 20, fontSize: 11, fontWeight: 700, color: fg, background: bg, whiteSpace: "nowrap" }}>{text}</span>;
 }
 
+// The other ways to reach this school besides the coach's email. Green = we have it; gray = we don't.
+// The X and Facebook chips open the profile in a new tab when we have the link.
+function RouteChips({ r }) {
+  const rt = r.routes || {};
+  const on = { fg: "#1e7145", bg: "#e6f0ea" };
+  const off = { fg: "#8a93a3", bg: "#f1f2f5" };
+  const pill = (text, has, href) => {
+    const c = has ? on : off;
+    const style = { display: "inline-block", padding: "1px 7px", borderRadius: 20, fontSize: 11, fontWeight: 700, color: c.fg, background: c.bg, whiteSpace: "nowrap", textDecoration: "none" };
+    if (has && href) return <a key={text} href={href} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} style={style}>{text}</a>;
+    return <span key={text} style={style}>{has ? "" : "no "}{text}</span>;
+  };
+  return (
+    <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center", marginTop: 4 }}>
+      {pill("AD email", rt.ad)}
+      {pill("cell", rt.cell)}
+      {pill("office", rt.office)}
+      {pill("X", rt.x, rt.x_url)}
+      {pill("Facebook", rt.fb, rt.fb_url)}
+      {r.social_not_available && !rt.x && !rt.fb && <span style={{ fontSize: 11, color: "#697386" }}>(checked: no social media found)</span>}
+      {rt.none && <span style={{ fontSize: 11, fontWeight: 700, color: "#b3261e" }}>No other way in</span>}
+    </div>
+  );
+}
+
 function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
   const stg = STAGES.find((s) => s.key === r.stage) || STAGES[0];
   const [info, setInfo] = useState(null);
@@ -407,6 +444,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
         setForm({
           hc_first_name: r.vacant ? "" : j.school.hc_first_name, hc_last_name: r.vacant ? "" : j.school.hc_last_name, hc_cell: j.school.hc_cell, hc_office: j.school.hc_office,
           ad_name: j.school.ad_name, ad_email: r.field === "ad_email" ? "" : j.school.ad_email,
+          hc_twitter: j.school.hc_twitter || "", hc_facebook: j.school.hc_facebook || "", social_none: !!j.school.social_not_available,
           email: r.stage === "open" ? "" : r.current_email,
         });
       })
@@ -448,7 +486,12 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
     if (r.vacant && !clean(form.hc_first_name) && !clean(form.hc_last_name)) { delete fields.hc_first_name; delete fields.hc_last_name; }
     if (!emailBlank) fields[r.field] = form.email;
     if (r.field !== "ad_email") fields.ad_email = form.ad_email;
-    if (emailBlank && !adChanged) return onError("Type or pick the new email address first, or use \"No working address\". To add only the athletic director, fill in the AD name and AD email and save.");
+    // Social media: only send what you actually changed, so an old odd value is never rejected by accident.
+    let socialChanged = false;
+    if (clean(form.hc_twitter) !== clean(s0.hc_twitter)) { fields.hc_twitter = form.hc_twitter; socialChanged = true; }
+    if (clean(form.hc_facebook) !== clean(s0.hc_facebook)) { fields.hc_facebook = form.hc_facebook; socialChanged = true; }
+    if (!!form.social_none !== !!s0.social_not_available) { fields.social_not_available = !!form.social_none; socialChanged = true; }
+    if (emailBlank && !adChanged && !socialChanged) return onError("Type or pick the new email address first, or use \"No working address\". To add only the athletic director or the coach's X or Facebook, fill those boxes in and save.");
     if (!emailBlank && r.stage === "open" && !r.vacant && clean(form.email).toLowerCase() === r.bounced_email) return onError("That is the same address that bounced. If you checked and it is correct, use \"This address is correct: keep it\".");
     setSaving(true);
     try {
@@ -546,6 +589,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
             )}
             {r.stage !== "open" && <> → <strong>{r.current_email}</strong></>}
           </div>
+          <RouteChips r={r} />
         </div>
         {answered ? (
           <Chip text="AD answered" fg="#fff" bg="#1e7145" />
@@ -690,7 +734,13 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                   <label style={{ fontSize: 12 }}>School office<input style={inp} value={form.hc_office} onChange={(e) => set("hc_office", e.target.value)} /></label>
                   <label style={{ fontSize: 12 }}>AD name<input style={inp} value={form.ad_name} onChange={(e) => set("ad_name", e.target.value)} /></label>
                   {r.field !== "ad_email" && <label style={{ fontSize: 12 }}>AD email<input style={inp} value={form.ad_email} onChange={(e) => set("ad_email", e.target.value)} /></label>}
+                  <label style={{ fontSize: 12 }}>Coach on X<input style={inp} value={form.hc_twitter} onChange={(e) => { set("hc_twitter", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="@CoachName or x.com/CoachName" /></label>
+                  <label style={{ fontSize: 12 }}>Facebook<input style={inp} value={form.hc_facebook} onChange={(e) => { set("hc_facebook", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="facebook.com/PageName" /></label>
                 </div>
+                <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, marginTop: 8, color: clean(form.hc_twitter) || clean(form.hc_facebook) ? "#9aa3b2" : "#3c4658" }}>
+                  <input type="checkbox" checked={!!form.social_none} disabled={!!(clean(form.hc_twitter) || clean(form.hc_facebook))} onChange={(e) => set("social_none", e.target.checked)} />
+                  I looked and found no X or Facebook for this coach (the school stops showing as "not looked up")
+                </label>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
                   <label style={{ fontSize: 12 }}>
                     How do you know?{" "}
