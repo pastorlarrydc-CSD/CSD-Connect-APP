@@ -23,6 +23,7 @@ import { useAuth } from "@/lib/auth-context";
 
 const n = (x) => Number(x || 0).toLocaleString("en-US");
 const VACANT_SOURCE = "Head Coach Unassigned (vacant)";
+const NOEMAIL_SOURCE = "Coach email missing (none on file)";
 const STAGES = [
   { key: "open", label: "Open", color: "#b3261e", hint: "Still has the address that bounced" },
   { key: "fixed", label: "Fixed", color: "#b8860b", hint: "New address saved, not emailed yet" },
@@ -267,6 +268,14 @@ export default function BounceDeskPage() {
                 return v ? (
                   <button type="button" className="btn btn-sm" onClick={() => { setSource(VACANT_SOURCE); setStage("open"); setAskF("all"); setState(""); setQ(""); }} style={source === VACANT_SOURCE ? { outline: "2px solid #8a6a12" } : {}}>
                     <span style={{ color: "#8a6a12" }}>Head Coach Unassigned ({n(v.n)})</span>
+                  </button>
+                ) : null;
+              })()}
+              {(() => {
+                const v = (data?.sources || []).find((s) => s.name === NOEMAIL_SOURCE);
+                return v ? (
+                  <button type="button" className="btn btn-sm" onClick={() => { setSource(NOEMAIL_SOURCE); setStage("open"); setAskF("all"); setState(""); setQ(""); }} style={source === NOEMAIL_SOURCE ? { outline: "2px solid #8a6a12" } : {}}>
+                    <span style={{ color: "#8a6a12" }}>Coach, no email on file ({n(v.n)})</span>
                   </button>
                 ) : null;
               })()}
@@ -585,7 +594,9 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
           <div style={{ fontWeight: 700 }}>{r.school} <span style={{ fontWeight: 500, color: "#697386" }}>· {r.city ? `${r.city}, ` : ""}{r.state}</span></div>
           <div style={{ fontSize: 12.5, color: "#3c4658" }}>
             {r.field === "ad_email" ? `AD ${r.ad_name || ""}` : r.vacant ? "No head coach on file" : r.coach || "No coach name"} ·{" "}
-            {r.vacant ? (
+            {r.noemail ? (
+              <span style={{ color: "#8a6a12" }}>no email on file</span>
+            ) : r.vacant ? (
               <span style={{ color: "#8a6a12" }}>{r.bounced_email ? `old address ${r.bounced_email} may belong to a former coach` : "no email on file"}</span>
             ) : (
               <span style={{ textDecoration: "line-through", color: "#93261e" }}>{r.bounced_email}</span>
@@ -616,7 +627,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                 <div><strong>{r.reason.headline}.</strong> {info.reason_meaning}</div>
                 {info.reason_todo && <div style={{ color: "#3c4658" }}>{info.reason_todo}</div>}
                 {r.is_closed && <div style={{ color: "#93261e" }}>This school is marked closed.</div>}
-                {!r.vacant && (
+                {!r.vacant && !r.noemail && (
                 <div style={{ marginTop: 4, color: info.bounced_domain_has_mail_server === false ? "#93261e" : "#697386" }}>
                   {info.bounced_domain_has_mail_server === false
                     ? `${r.domain} has no mail server. The domain is mistyped, retired, or the school moved to a new one.`
@@ -770,8 +781,8 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                     </select>
                   </label>
                   <button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving..." : "Save the correction"}</button>
-                  {r.stage === "open" && !r.vacant && <button type="button" className="btn btn-sm" disabled={saving} onClick={keepIt}>This address is correct: keep it</button>}
-                  {r.stage === "open" && !r.vacant && <button type="button" className="btn btn-danger btn-sm" disabled={saving} onClick={removeIt}>No working address: remove it</button>}
+                  {r.stage === "open" && !r.vacant && !r.noemail && <button type="button" className="btn btn-sm" disabled={saving} onClick={keepIt}>This address is correct: keep it</button>}
+                  {r.stage === "open" && !r.vacant && !r.noemail && <button type="button" className="btn btn-danger btn-sm" disabled={saving} onClick={removeIt}>No working address: remove it</button>}
                 </div>
                 <div style={{ fontSize: 12, color: "#697386", marginTop: 6 }}>
                   Saving logs every change in the school's history. A guess is marked unverified. The new address is emailed only after you queue it and send from Check-in Emails. If it bounces too, it lands back here.
