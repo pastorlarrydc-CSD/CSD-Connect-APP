@@ -46,6 +46,7 @@ export default function Handoff({ token, data }) {
   const coachOnFile = snap.vacant ? "" : [snap.hc_first_name, snap.hc_last_name].filter(Boolean).join(" ");
   const dead = snap.vacant ? "" : String(snap.bounced_email || "").toLowerCase();
   const asCoach = who === "coach";
+  const noEmail = Boolean(snap.no_email) && !snap.vacant && Boolean(coachOnFile);
   const forwardUrl = typeof window !== "undefined" ? `${window.location.origin}/c/${token}?by=coach` : "";
   const mailto = `mailto:?subject=${encodeURIComponent(`${school}: your football contact info`)}&body=${encodeURIComponent(
     `Coach,\n\nCollegiate Sports Data keeps the directory college coaches use to find high school football players. Please take one minute to tell them the best email to reach you:\n\n${forwardUrl}\n`
@@ -158,7 +159,7 @@ export default function Handoff({ token, data }) {
   return (
     <div style={css.page}>
       <div style={css.card}>
-        <h1 style={css.h1}>{asCoach ? "What's the best email to reach you, Coach?" : "Who is the head football coach?"}</h1>
+        <h1 style={css.h1}>{asCoach ? "What's the best email to reach you, Coach?" : noEmail ? `What email does Coach ${snap.hc_last_name} check?` : "Who is the head football coach?"}</h1>
         <p style={css.sub}>{[school, where].filter(Boolean).join(" -- ")}</p>
         {data.responded && <div style={css.note}>We already have an answer from this link. You can send another if something changed.</div>}
 
@@ -167,6 +168,11 @@ export default function Handoff({ token, data }) {
           <button type="button" style={{ ...css.btn, marginTop: 0, ...(asCoach ? css.btnGreen : css.btnGhost) }} onClick={() => setWho("coach")}>I'm the head football coach</button>
         </div>
 
+        {noEmail && !asCoach && (
+          <p style={{ fontSize: 13, color: "#666", margin: "12px 0 0" }}>
+            We have <strong>{coachOnFile}</strong> listed as head coach, but no email address for them. If someone else is the head coach this season, change the name below.
+          </p>
+        )}
         {coachOnFile && dead && (
           <p style={{ fontSize: 13, color: "#666", margin: "12px 0 0" }}>
             We had {coachOnFile} at <strong>{dead}</strong>, and that address didn't work.
