@@ -23,6 +23,10 @@
 // POST { action: "sync_resend" }          -> ask Resend what happened to recent check-in emails and record
 //                                           any bounce the webhook missed (same rules as the webhook)
 //
+// The list also shows two kinds of school that have nothing bounced: "Head Coach Unassigned" (no coach on file) and
+// schools with a coach's name but NO coach email on file. Both are listed on the fly (nothing is stored) and offer
+// "Ask the AD".
+//
 // Reviewer-only (verifier / sysadmin). Uses only existing tables. Nothing is sent from here: "Ask the AD"
 // only queues rows in the standing campaign "AD handoff - Bounce Desk" (test mode until you turn real sending on).
 import { NextResponse } from "next/server";
@@ -32,7 +36,7 @@ import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { NEEDS_REVIEW_CLEAR_FIELDS } from "@/lib/needsReview";
 import { findSharedWarnings } from "@/lib/sharedEmail";
 import { emailKey, domainOf, isPersonalDomain } from "@/lib/bounceIntake";
-import { AD_ASK_CAMPAIGN, AD_ASK_SUBJECT, AD_REMIND_DAYS, AD_ASK_REPEAT_DAYS, adAskSnapshot, isAdAsk, isVacantCoach, makeToken, normEmail, validEmail } from "@/lib/checkin";
+import { AD_ASK_CAMPAIGN, AD_ASK_SUBJECT, AD_REMIND_DAYS, AD_ASK_REPEAT_DAYS, adAskSnapshot, isAdAsk, isVacantCoach, isNoEmailCoach, makeToken, normEmail, validEmail } from "@/lib/checkin";
 import { normalizeXUrl, normalizeFacebookUrl, isValidEmail } from "@/lib/needsReviewEdit";
 import { decodeReason, patternInsight, rankCandidates, diagnoseAddress, searchLinks, validAddress, parseResendTime } from "@/lib/bounceDesk";
 
@@ -46,6 +50,7 @@ const IN_CHUNK = 150;
 const MAX_ROWS = 600;
 const CHECKIN_SOURCE = "Coach check-in";
 const VACANT_SOURCE = "Head Coach Unassigned (vacant)";
+const NOEMAIL_SOURCE = "Coach email missing (none on file)";
 const EDITABLE = ["hc_first_name", "hc_last_name", "hc_email", "hc_cell", "hc_office", "ad_name", "ad_email"];
 const HOW_LABEL = {
   found: "found on a school page",
@@ -194,6 +199,26 @@ async function loadList(admin, { source, state, stage, q, sort, ask, route }) {
     });
   }
 
+  // 4) schools with a coach's name but no coach email at all. Nothing bounced, so they would never show up above.
+  //    Skipped when the school already has an open head-coach bounce row.
+  const { data: blankSchools, error: bErr } = await admin
+    .from("schools")
+    .select(SCHOOL_COLS)
+    .eq("is_closed", false)
+    .or("hc_email.is.null,hc_email.eq.")
+    .limit(1000);
+  if (bErr) throw bErr;
+  for (const sc of blankSchools || []) {
+    if (!isNoEmailCoach(sc)) continue;
+    let covered = false;
+    for (const r of rows.values()) if (r.school_id === sc.id && r.field === "hc_email" && !r.confirmed) covered = true;
+    if (covered) continue;
+    rows.set(`noemail|${sc.id}`, {
+      key: `noemail|${sc.id}`, school_id: sc.id, field: "hc_email", bounced_email: "", source: NOEMAIL_SOURCE,
+      when: null, event_id: null, reviewed: false, confirmed: false, raw_reason: "", campaign_id: null, send_id: null, noemail: true,
+    });
+  }
+
   let list = [...rows.values()];
   const sourceCounts = new Map();
   for (const r of list) sourceCounts.set(r.source, (sourceCounts.get(r.source) || 0) + 1);
@@ -233,7 +258,7 @@ async function loadList(admin, { source, state, stage, q, sort, ask, route }) {
     }
     // A school that is closed (or has no football program) needs no new address.
     if (sc.is_closed) st = "closed";
-    const reason = r.vacant ? { kind: "vacant", headline: "No head coach on file" } : decodeReason(r.raw_reason || (r.source === CHECKIN_SOURCE ? "" : "hard bounce"));
+    const reason = r.vacant ? { kind: "vacant", headline: "No head coach on file" } : r.noemail ? { kind: "noemail", headline: "No coach email on file" } : decodeReason(r.raw_reason || (r.source === CHECKIN_SOURCE ? "" : "hard bounce"));
     out.push({
       ...r,
       school: sc.name, city: sc.city, state: sc.state, is_closed: !!sc.is_closed,
@@ -258,7 +283,7 @@ async function loadList(admin, { source, state, stage, q, sort, ask, route }) {
 
   // districts with several dead addresses on the same domain
   const byDomain = new Map();
-  for (const r of out) if (r.stage === "open" && !r.vacant && r.domain && !isPersonalDomain(r.domain)) byDomain.set(r.domain, (byDomain.get(r.domain) || 0) + 1);
+  for (const r of out) if (r.stage === "open" && !r.vacant && !r.noemail && r.domain && !isPersonalDomain(r.domain)) byDomain.set(r.domain, (byDomain.get(r.domain) || 0) + 1);
   const domains = [...byDomain.entries()].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([domain, count]) => ({ domain, count }));
 
   // campaigns that have fixed addresses waiting to be re-sent
@@ -367,6 +392,26 @@ async function candidatesFor(admin, body) {
       domain_staff_count: 0,
       candidates: [],
       links: searchLinks({ school: { ...school, hc_first_name: "", hc_last_name: "" }, field, bounced: "" }),
+    };
+  }
+  if (field === "hc_email" && !bounced && isNoEmailCoach(school)) {
+    // A coach is on file but no email address. Nothing to guess from: point to the AD, the staff-page reader and the searches.
+    return {
+      school: {
+        id: school.id, name: school.name, city: school.city, state: school.state,
+        hc_first_name: school.hc_first_name || "", hc_last_name: school.hc_last_name || "", hc_email: "",
+        hc_cell: school.hc_cell || "", hc_office: school.hc_office || "", ad_name: school.ad_name || "", ad_email: school.ad_email || "",
+        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", social_not_available: !!school.social_not_available,
+      },
+      bounced: "",
+      reason_meaning: `We have ${[school.hc_first_name, school.hc_last_name].filter(Boolean).join(" ")} on file as head coach, but no email address for them. Nothing bounced; there is simply no address to send to.`,
+      reason_todo: "Ask the athletic director which email the coach checks, read the school's staff pages, or look on the athletics site. A phone number or social link can reach them in the meantime.",
+      bounced_domain_has_mail_server: null,
+      diagnosis: [],
+      insight: null,
+      domain_staff_count: 0,
+      candidates: [],
+      links: searchLinks({ school, field, bounced: "" }),
     };
   }
   const dom = domainOf(bounced);
@@ -582,7 +627,8 @@ async function askEligibility(admin, items, now = Date.now()) {
     const no = (why) => out.push({ ...label, ok: false, why });
     if (sc.is_closed) { no("School is closed."); continue; }
     const vacant = isVacantCoach(sc); // "Head Coach Unassigned": nothing bounced, the AD is asked who the coach is
-    if ((!bounced && !vacant) || normEmail(sc.hc_email) !== normEmail(bounced)) { no("The coach's address was already changed."); continue; }
+    const noEmail = isNoEmailCoach(sc); // a coach is on file but no email: the AD is asked which email the coach checks
+    if ((!bounced && !vacant && !noEmail) || normEmail(sc.hc_email) !== normEmail(bounced)) { no("The coach's address was already changed."); continue; }
     if (!ad || !validEmail(ad)) { no("No athletic director email on file."); continue; }
     if (!vacant && ad === normEmail(bounced)) { no("The AD's address is the one that bounced."); continue; }
     if ((deadSets.get(sc.id) || new Set()).has(ad)) { no("The AD's address has bounced before."); continue; }
