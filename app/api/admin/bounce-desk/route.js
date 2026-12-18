@@ -18,6 +18,9 @@
 //                                         -> queue the "Ask the AD" email (sends nothing; send it from Check-in Emails)
 // POST { action: "ask_ad_bulk", items: [{school_id, bounced}], dry_run }
 //                                         -> the same for many schools; dry_run only counts who would be asked
+// POST { action: "ask_ad_phone", school_ids, dry_run }
+//                                         -> Text Outreach: the coach never answered the text, so queue the "Ask the AD"
+//                                            email for these schools (same checks as the bounce version; dry_run only checks)
 // POST { action: "close_school", school_id, category, reason }
 //                                         -> close a school that has no football program (same steps as the school page)
 // POST { action: "sync_resend" }          -> ask Resend what happened to recent check-in emails and record
@@ -621,15 +624,17 @@ async function askEligibility(admin, items, now = Date.now()) {
 
   const out = [];
   const batchAd = new Map(); // AD address -> school name in this same batch
-  for (const { school: sc, bounced } of items) {
+  for (const { school: sc, bounced, byPhone } of items) {
     const ad = normEmail(sc.ad_email);
-    const label = { school_id: sc.id, school: sc.name, city: sc.city, ad_email: ad, bounced };
+    const label = { school_id: sc.id, school: sc.name, city: sc.city, ad_email: ad, bounced, byPhone: Boolean(byPhone) };
     const no = (why) => out.push({ ...label, ok: false, why });
     if (sc.is_closed) { no("School is closed."); continue; }
     const vacant = isVacantCoach(sc); // "Head Coach Unassigned": nothing bounced, the AD is asked who the coach is
     const noEmail = isNoEmailCoach(sc); // a coach is on file but no email: the AD is asked which email the coach checks
-    if ((!bounced && !vacant && !noEmail) || normEmail(sc.hc_email) !== normEmail(bounced)) { no("The coach's address was already changed."); continue; }
+    // byPhone: Text Outreach found no answer from the coach by text. Nothing bounced, so there is no address to compare.
+    if (!byPhone && ((!bounced && !vacant && !noEmail) || normEmail(sc.hc_email) !== normEmail(bounced))) { no("The coach's address was already changed."); continue; }
     if (!ad || !validEmail(ad)) { no("No athletic director email on file."); continue; }
+    if (byPhone && !vacant && ad === normEmail(sc.hc_email)) { no("The AD's address is the same as the coach's address."); continue; }
     if (!vacant && ad === normEmail(bounced)) { no("The AD's address is the one that bounced."); continue; }
     if ((deadSets.get(sc.id) || new Set()).has(ad)) { no("The AD's address has bounced before."); continue; }
     if (unsub.has(ad)) { no("The AD asked not to be emailed."); continue; }
@@ -675,7 +680,7 @@ async function queueAsks(admin, user, items, dryRun) {
     token: makeToken(),
     to_email: r.ad_email,
     to_field: "ad_email",
-    snapshot: adAskSnapshot(byId.get(r.school_id), { bounced: r.bounced, reminder: r.reminder }),
+    snapshot: adAskSnapshot(byId.get(r.school_id), { bounced: r.bounced, reminder: r.reminder, byPhone: r.byPhone }),
     status: "queued",
   }));
   for (const part of chunk(records, 100)) {
@@ -696,6 +701,17 @@ async function askAd(admin, user, body) {
     throw Object.assign(new Error(why), { status: 409 });
   }
   return res;
+}
+
+// Text Outreach: the coach never answered the text. Ask each school's AD (same checks, same email, "by phone" wording).
+async function askAdPhone(admin, user, body) {
+  const ids = [...new Set((Array.isArray(body.school_ids) ? body.school_ids : []).map(Number).filter(Boolean))].slice(0, 50);
+  if (!ids.length) throw Object.assign(new Error("Nothing to ask about."), { status: 400 });
+  const { data, error } = await admin.from("schools").select(SCHOOL_COLS).in("id", ids);
+  if (error) throw error;
+  const items = (data || []).map((school) => ({ school, bounced: "", byPhone: true }));
+  if (!items.length) throw Object.assign(new Error("School not found."), { status: 404 });
+  return queueAsks(admin, user, items, body.dry_run === true);
 }
 
 async function askAdBulk(admin, user, body) {
@@ -1034,6 +1050,7 @@ export async function POST(req) {
       return NextResponse.json(await askAd(admin, auth.user, body));
     }
     if (action === "ask_ad_bulk") return NextResponse.json(await askAdBulk(admin, auth.user, body));
+    if (action === "ask_ad_phone") return NextResponse.json(await askAdPhone(admin, auth.user, body));
     if (action === "close_school") {
       if (!Number(body.school_id)) return NextResponse.json({ error: "school_id is required." }, { status: 400 });
       return NextResponse.json(await closeSchool(admin, auth.user, body));
