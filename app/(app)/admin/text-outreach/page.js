@@ -13,6 +13,11 @@
 // FOLLOW THE COACH: on a departed coach's card, "Where is he now?" looks through the database for the
 // same man at another school (and can run a web check), then one click moves his cell to that school
 // and clears it from the old one. The "Found where he went" tab lists every match worth acting on.
+// TEXT IT: one button copies the message, opens the messaging app and marks the number texted. The message is plain
+// text (no link: coaches are rightly wary of links from numbers they don't know), so the coach just texts back.
+// PASTE THEIR REPLY: paste what the coach texted and the name and cell are pulled out and filled in; you press Save.
+// SAME COACH AT BOTH SCHOOLS: one button marks a co-op.
+// ONE AT A TIME: a single card with keyboard keys (t text, c copy, a no answer, w wrong number, s skip, j next).
 // Data comes from /api/admin/text-outreach. The page remembers its tab, filters and scroll spot
 // (lib/rememberPlace.js) so leaving and coming back lands on the same card.
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -20,6 +25,7 @@ import Link from "next/link";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { readPlace, writePlace, clearPlace, captureScrollAnchor, restoreScrollAnchor } from "@/lib/rememberPlace";
+import { parseTextReply } from "@/lib/parseTextReply";
 
 const PLACE_KEY = "text-outreach";
 const PAGE_SIZE = 25;
@@ -53,6 +59,13 @@ function daysAgo(ts) {
   if (!ts) return "";
   const d = Math.floor((Date.now() - new Date(ts).getTime()) / 86400000);
   return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`;
+}
+
+// Same last name at every school: probably one coach running a co-op, not an out-of-date record.
+function sameCoach(item) {
+  if (item.type !== "duplicate" || item.targets.length < 2) return false;
+  const lasts = Array.from(new Set(item.targets.map((t) => String(t.last || "").trim().toLowerCase()).filter(Boolean)));
+  return lasts.length === 1;
 }
 
 function stageOf(item) {
@@ -323,12 +336,30 @@ function TracePanel({ item, trace, traceBusy, web, webBusy, busy, onTrace, onWeb
   );
 }
 
-function PhoneCard({ item, stage, onMarkHandled, onKeepOpen, trace, traceBusy, web, webBusy, onTrace, onWeb, onFollow, onNotHim, onClearStale, onSearch, draft, forms, busy, errorMap, copied, onDraft, onCopy, onStatus, onForm, onSave, formOpen, onToggleForm }) {
+function PhoneCard({ onTextIt, onCoop, item, stage, onMarkHandled, onKeepOpen, trace, traceBusy, web, webBusy, onTrace, onWeb, onFollow, onNotHim, onClearStale, onSearch, draft, forms, busy, errorMap, copied, onDraft, onCopy, onStatus, onForm, onSave, formOpen, onToggleForm }) {
   const msg = draft ?? buildMessage(item, trace);
-  const smsHref = `sms:+1${item.phone}?body=${encodeURIComponent(msg)}`;
   const isBusy = Boolean(busy[item.key]);
   const statusLabel = { texted: "Texted", replied: "Replied", no_answer: "No answer", wrong_number: "Wrong number", skip: "Skipped" }[item.status] || "";
   const showForm = formOpen || stage === "replied";
+  const [paste, setPaste] = useState("");
+  const [pasteNote, setPasteNote] = useState("");
+  // Pull the name and cell out of the coach's text reply and fill the first unsaved school's form. Nothing is saved yet.
+  function fillFromPaste() {
+    const t = item.targets.find((x) => !x.saved_at);
+    if (!t) return;
+    const r = parseTextReply(paste, { phone: item.phone });
+    const fk = `${item.phone}|${t.id}`;
+    const f = forms[fk] || { first: t.first, last: t.last, cell: "" };
+    if (!r.first && !r.last && !r.cell) {
+      setPasteNote(r.confirm ? `Reads like a yes: the number is right. Press "Number is right" for ${t.name}.` : "Could not find a name or a number in that. Type it into the boxes below.");
+      return;
+    }
+    const named = Boolean(r.first || r.last);
+    onForm(fk, { first: named ? r.first : f.first, last: named ? r.last : f.last, cell: r.cell || f.cell });
+    const bits = [[r.first, r.last].filter(Boolean).join(" "), r.cell ? fmtCell(r.cell) : ""].filter(Boolean).join(" · ");
+    const lastOnly = named && !r.first ? " Only a last name was found: type the first name too, or the old first name stays." : "";
+    setPasteNote(`Filled in for ${t.name}: ${bits}. Check it, then press Save to school.${lastOnly}`);
+  }
   return (
     <div data-place-row={item.key} className="card" style={{ marginBottom: 10, padding: "12px 14px" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
@@ -350,6 +381,16 @@ function PhoneCard({ item, stage, onMarkHandled, onKeepOpen, trace, traceBusy, w
       </div>
 
       <div style={{ fontSize: 12.5, color: "#697386", margin: "6px 0 8px" }}>{whyLine(item)}</div>
+
+      {sameCoach(item) && stage !== "done" && (
+        <div style={{ margin: "0 0 8px", padding: "7px 10px", background: "#eef6f0", border: "1px solid #cfe3d6", borderRadius: 8, fontSize: 12.5, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button type="button" className="btn btn-sm btn-primary" disabled={isBusy} onClick={() => onCoop(item)}>
+            {isBusy ? "Saving…" : "Same coach at both: mark as co-op"}
+          </button>
+          <span style={{ color: "#697386" }}>One coach runs both programs. Marks every school here as a co-op and closes this card. If they are two different coaches, just text it.</span>
+        </div>
+      )}
+
 
       {item.auto_closed && (
         <div style={{ fontSize: 12.5, color: "#1e7145", fontWeight: 600, margin: "0 0 8px" }}>
@@ -416,10 +457,15 @@ function PhoneCard({ item, stage, onMarkHandled, onKeepOpen, trace, traceBusy, w
           style={{ width: "100%", border: "1px solid #dde1e7", borderRadius: 8, padding: "8px 10px", fontSize: 13, fontFamily: "inherit", resize: "vertical" }}
           aria-label={`Message to ${fmtPhone(item.phone)}`}
         />
+        {stage !== "done" && (
+          <div style={{ fontSize: 11.5, color: "#697386", marginTop: 3 }}>
+            "Text it" copies this message, opens your messaging app and marks the number texted. On a computer, paste it into your phone's messages.
+          </div>
+        )}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
-          <a href={smsHref} className="btn btn-sm btn-gold" style={{ textDecoration: "none" }}>
-            Text it
-          </a>
+          <button type="button" className="btn btn-sm btn-gold" disabled={isBusy} onClick={() => onTextIt(item)} title="Copies the message, opens your messaging app and marks this number texted.">
+            {copied === `textit-${item.key}` ? "Copied. Opening messages…" : stage === "to_text" ? "Text it" : "Text it again"}
+          </button>
           <button type="button" className="btn btn-sm" onClick={() => onCopy(`msg-${item.key}`, msg)}>
             {copied === `msg-${item.key}` ? "Copied!" : "Copy message"}
           </button>
@@ -465,6 +511,22 @@ function PhoneCard({ item, stage, onMarkHandled, onKeepOpen, trace, traceBusy, w
         <div style={{ marginTop: 10, padding: "8px 10px", background: "#f7f8fa", border: "1px solid #dde1e7", borderRadius: 8 }}>
           <div style={{ fontSize: 12, color: "#697386", marginBottom: 6 }}>
             Type what they told you. The first and last name start as the coach on file; change them only if the coach is different. Changing the name flags that school for an email check, because the email on file may belong to the old coach.
+          </div>
+          <div style={{ marginBottom: 8 }}>
+            <textarea
+              value={paste}
+              onChange={(e) => setPaste(e.target.value)}
+              rows={2}
+              placeholder="Paste the coach's text reply here and press Fill the form"
+              aria-label="Paste the coach's text reply"
+              style={{ width: "100%", border: "1px solid #dde1e7", borderRadius: 8, padding: "6px 9px", fontSize: 13, fontFamily: "inherit", resize: "vertical" }}
+            />
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
+              <button type="button" className="btn btn-sm" disabled={!paste.trim()} onClick={fillFromPaste}>
+                Fill the form
+              </button>
+              {pasteNote && <span style={{ fontSize: 12.5, color: "#444" }}>{pasteNote}</span>}
+            </div>
           </div>
           {item.targets
             .filter((t) => !t.saved_at)
@@ -550,6 +612,9 @@ export default function TextOutreachPage() {
   const [scan, setScan] = useState({ running: false, done: 0, total: 0, note: "" });
   const [bulk, setBulk] = useState({ phase: "idle", data: null, error: "" });
   const [bulkHandled, setBulkHandled] = useState({ running: false, note: "" });
+  const [focus, setFocus] = useState(Boolean(savedPlace?.focus));
+  const [focusIdx, setFocusIdx] = useState(0);
+  const [legendOpen, setLegendOpen] = useState(true);
   const scanStop = useRef(false);
   const copyTimer = useRef(null);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
@@ -626,7 +691,7 @@ export default function TextOutreachPage() {
 
   // ---- remember where I am (see lib/rememberPlace.js) ----
   const placeRef = useRef({});
-  placeRef.current = { tab, typeFilter, stateFilter, search, shown };
+  placeRef.current = { tab, typeFilter, stateFilter, search, shown, focus };
   const saveSoon = useCallback(() => {
     if (restoreRef.current) return;
     scrollRef.current = captureScrollAnchor();
@@ -635,7 +700,7 @@ export default function TextOutreachPage() {
   useEffect(() => {
     const t = setTimeout(saveSoon, 250);
     return () => clearTimeout(t);
-  }, [tab, typeFilter, stateFilter, search, shown, saveSoon]);
+  }, [tab, typeFilter, stateFilter, search, shown, focus, saveSoon]);
   useEffect(() => {
     let t = null;
     function onScroll() {
@@ -683,6 +748,7 @@ export default function TextOutreachPage() {
     return (v) => {
       setter(v);
       setShown(PAGE_SIZE);
+      setFocusIdx(0);
     };
   }
 
@@ -752,6 +818,31 @@ export default function TextOutreachPage() {
     }
   }
 
+
+  // ---- text it, co-op ----
+  // "Text it": copy the message, open the messaging app, mark the number texted.
+  function textIt(item) {
+    if (busy[item.key]) return;
+    const msg = drafts[item.key] ?? buildMessage(item, traces[item.phone]);
+    copyText(`textit-${item.key}`, msg);
+    if (stageOf(item) === "to_text") setStatus(item, "texted");
+    window.location.href = `sms:+1${item.phone}?body=${encodeURIComponent(msg)}`;
+  }
+
+  async function markCoop(item) {
+    setBusyFlag(item.key, true);
+    setErr(item.key, "");
+    try {
+      const { res, json } = await postJson({ action: "coop", phone: item.phone, school_ids: item.targets.map((t) => t.id) });
+      if (!res.ok) throw new Error(json.error || "Could not mark the co-op.");
+      const at = json.saved_at || new Date().toISOString();
+      setItems((prev) => prev.map((i) => (i.key !== item.key ? i : { ...i, status: i.status || "replied", all_saved: true, targets: i.targets.map((t) => ({ ...t, saved_at: at })) })));
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setBusyFlag(item.key, false);
+    }
+  }
 
   // ---- follow the coach ----
   async function postJson(body) {
@@ -967,6 +1058,81 @@ export default function TextOutreachPage() {
     }
   }
 
+  // ---- one card at a time ----
+  const focusLast = Math.max(rows.length - 1, 0);
+  const idx = Math.min(focusIdx, focusLast);
+  const current = focus && rows.length > 0 ? rows[idx] : null;
+  const kbRef = useRef({});
+  kbRef.current = {
+    focus,
+    item: current,
+    run: (key) => {
+      const item = kbRef.current.item;
+      if (!item || busy[item.key]) return false;
+      const stage = stageOf(item);
+      const open = stage === "to_text" || stage === "waiting";
+      if (key === "t" && stage !== "done") return textIt(item), true;
+      if (key === "c") return copyText(`msg-${item.key}`, drafts[item.key] ?? buildMessage(item, traces[item.phone])), true;
+      if (key === "n") return copyText(`num-${item.key}`, fmtPhone(item.phone)), true;
+      if (key === "a" && open) return setStatus(item, "no_answer"), true;
+      if (key === "w" && open) return setStatus(item, "wrong_number"), true;
+      if (key === "s" && open) return setStatus(item, "skip"), true;
+      if (key === "r" && stage !== "done") return setOpenForms((p) => ({ ...p, [item.key]: !p[item.key] })), true;
+      if (key === "j" || key === "arrowright") return setFocusIdx(Math.min(idx + 1, focusLast)), true;
+      if (key === "p" || key === "arrowleft") return setFocusIdx(Math.max(idx - 1, 0)), true;
+      return false;
+    },
+  };
+  useEffect(() => {
+    function onKey(e) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      const tag = t && t.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (t && t.isContentEditable)) return;
+      const k = kbRef.current;
+      if (!k.focus || !k.item) return;
+      if (k.run(String(e.key || "").toLowerCase())) e.preventDefault();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  function renderCard(item) {
+    return (
+      <PhoneCard
+        key={item.key}
+        item={item}
+        stage={stageOf(item)}
+        onTextIt={textIt}
+        onCoop={markCoop}
+        onMarkHandled={markHandled}
+        onKeepOpen={keepOpen}
+        trace={traces[item.phone]}
+        traceBusy={Boolean(traceBusy[item.phone])}
+        web={webRes[item.phone]}
+        webBusy={Boolean(webBusy[item.phone])}
+        onTrace={traceOne}
+        onWeb={webOne}
+        onFollow={followCoach}
+        onNotHim={notHim}
+        onClearStale={clearStale}
+        onSearch={searchSchools}
+        draft={drafts[item.key]}
+        forms={forms}
+        busy={busy}
+        errorMap={errorMap}
+        copied={copied}
+        formOpen={Boolean(openForms[item.key])}
+        onDraft={(k, v) => setDrafts((p) => ({ ...p, [k]: v }))}
+        onCopy={copyText}
+        onStatus={setStatus}
+        onForm={(k, v) => setForms((p) => ({ ...p, [k]: v }))}
+        onSave={saveSchool}
+        onToggleForm={(k) => setOpenForms((p) => ({ ...p, [k]: !p[k] }))}
+      />
+    );
+  }
+
   if (!canReview) {
     return (
       <div className="view">
@@ -986,8 +1152,8 @@ export default function TextOutreachPage() {
         <div>
           <h1>Text Outreach</h1>
           <p>
-            Every coach number worth a text, in the order that gets answers fastest: the same number at two schools first, then coaches who moved, then departed coaches. Send the message, type the reply into the
-            card, and it saves to the school.
+            Every coach number worth a text, in the order that gets answers fastest: the same number at two schools first, then coaches who moved, then departed coaches. Tap "Text it" to copy the
+            message and open your messaging app. When a coach texts back, paste his reply into the card and the name and cell fill in. Use "One at a time" to work through them quickly.
           </p>
         </div>
       </div>
@@ -1039,6 +1205,7 @@ export default function TextOutreachPage() {
               </button>
             ))}
           </div>
+          {!focus && (
           <div className="card" style={{ marginBottom: 12, padding: "10px 14px", background: "#f2f7f4", border: "1px solid #cfe3d6" }}>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
               <strong style={{ fontSize: 13.5 }}>Follow the coach</strong>
@@ -1107,6 +1274,7 @@ export default function TextOutreachPage() {
               </div>
             )}
           </div>
+          )}
 
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
             <label style={{ fontSize: 12.5 }}>
@@ -1140,6 +1308,18 @@ export default function TextOutreachPage() {
             <button type="button" className="btn btn-sm" onClick={load}>
               Refresh
             </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setFocus((f) => !f);
+                setFocusIdx(0);
+              }}
+              style={focus ? { background: "#1e7145", borderColor: "#1e7145", color: "#fff" } : undefined}
+              title="Shows one number at a time. Keys: t text, c copy, a no answer, w wrong number, s skip, j next, p back."
+            >
+              {focus ? "✓ One at a time" : "One at a time"}
+            </button>
           </div>
 
           {tab === "handled" && rows.length > 0 && (
@@ -1156,44 +1336,46 @@ export default function TextOutreachPage() {
           {rows.length === 0 ? (
             <div className="empty-state">{tab === "to_text" ? "Nothing left to text with these filters." : tab === "found" ? "Nothing yet. Press \"Look up every departed coach\" above and the matches will show here." : "Nothing here yet."}</div>
           ) : (
+            focus && current ? (
+              <>
+                <div className="card" style={{ marginBottom: 10, padding: "8px 12px", background: "#f7f8fa" }}>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: 14 }}>
+                      Number {n(idx + 1)} of {n(rows.length)}
+                    </strong>
+                    <button type="button" className="btn btn-sm" disabled={idx === 0} onClick={() => setFocusIdx(Math.max(idx - 1, 0))}>
+                      ← Back
+                    </button>
+                    <button type="button" className="btn btn-sm" disabled={idx >= focusLast} onClick={() => setFocusIdx(Math.min(idx + 1, focusLast))}>
+                      Next →
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={() => setLegendOpen((v) => !v)}>
+                      {legendOpen ? "Hide keys" : "Show keys"}
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={() => setFocus(false)}>
+                      See the whole list
+                    </button>
+                  </div>
+                  {legendOpen && (
+                    <div style={{ fontSize: 12.5, color: "#444", marginTop: 6, lineHeight: 1.6 }}>
+                      <strong>Keys</strong> (when you are not typing in a box):{" "}
+                      <kbd>t</kbd> text it · <kbd>c</kbd> copy the message · <kbd>n</kbd> copy the number · <kbd>a</kbd> no answer · <kbd>w</kbd> wrong number · <kbd>s</kbd> skip · <kbd>r</kbd> they replied: enter it ·{" "}
+                      <kbd>j</kbd> or → next · <kbd>p</kbd> or ← back. After you text, no answer, wrong number or skip, the next number appears on its own.
+                    </div>
+                  )}
+                </div>
+                {renderCard(current)}
+              </>
+            ) : (
             <>
-              {rows.slice(0, shown).map((item) => (
-                <PhoneCard
-                  key={item.key}
-                  item={item}
-                  stage={stageOf(item)}
-                  onMarkHandled={markHandled}
-                  onKeepOpen={keepOpen}
-                  trace={traces[item.phone]}
-                  traceBusy={Boolean(traceBusy[item.phone])}
-                  web={webRes[item.phone]}
-                  webBusy={Boolean(webBusy[item.phone])}
-                  onTrace={traceOne}
-                  onWeb={webOne}
-                  onFollow={followCoach}
-                  onNotHim={notHim}
-                  onClearStale={clearStale}
-                  onSearch={searchSchools}
-                  draft={drafts[item.key]}
-                  forms={forms}
-                  busy={busy}
-                  errorMap={errorMap}
-                  copied={copied}
-                  formOpen={Boolean(openForms[item.key])}
-                  onDraft={(k, v) => setDrafts((p) => ({ ...p, [k]: v }))}
-                  onCopy={copyText}
-                  onStatus={setStatus}
-                  onForm={(k, v) => setForms((p) => ({ ...p, [k]: v }))}
-                  onSave={saveSchool}
-                  onToggleForm={(k) => setOpenForms((p) => ({ ...p, [k]: !p[k] }))}
-                />
-              ))}
+              {rows.slice(0, shown).map((item) => renderCard(item))}
               {rows.length > shown && (
                 <button type="button" className="btn btn-sm" onClick={() => setShown((x) => x + PAGE_SIZE)}>
                   Show {Math.min(PAGE_SIZE, rows.length - shown)} more ({n(rows.length - shown)} left in this view)
                 </button>
               )}
             </>
+            )
           )}
         </>
       )}
