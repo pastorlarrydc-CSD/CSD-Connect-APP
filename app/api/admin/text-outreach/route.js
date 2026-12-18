@@ -37,6 +37,8 @@
 //   { action: "keep_open", phone, school_ids }  -- keep a "Looks handled" card on the To-text list.
 //   { action: "not_him", phone, school_id }  -- remember that a suggested school is a different man.
 //   { action: "coop", phone, school_ids }  -- same coach at both schools: mark them a co-op and close the card.
+//   { action: "bulk_no_answer", items: [{phone, school_ids}] }  -- numbers whose follow-up text also got nothing: move
+//        the ones still marked "texted" to "No answer" (max 300 per call).
 //
 // Reviewer-only (verifier / sysadmin), admin client for the reads and writes, same bearer-token
 // pattern as /api/admin/finish-line.
@@ -624,6 +626,31 @@ export async function POST(req) {
       const { error } = await admin.from("cell_text_outreach").upsert(rows, { onConflict: "phone,school_id" });
       if (error) throw error;
       return NextResponse.json({ ok: true, saved_at: nowIso2, marked: list.length });
+    }
+    if (body.action === "bulk_no_answer") {
+      // After the follow-up text also got nothing: move these numbers to "No answer". Only numbers still marked "texted" are touched.
+      const list = (Array.isArray(body.items) ? body.items : []).slice(0, 300);
+      const pairs = [];
+      list.forEach((it) => {
+        const ph = last10(it.phone);
+        if (ph.length !== 10) return;
+        (Array.isArray(it.school_ids) ? it.school_ids : []).map(Number).filter((x) => Number.isFinite(x) && x > 0).forEach((sid) => pairs.push({ phone: ph, school_id: sid }));
+      });
+      if (pairs.length === 0) return NextResponse.json({ error: "Nothing to move." }, { status: 400 });
+      const phones = [...new Set(pairs.map((x) => x.phone))];
+      const texted = new Set();
+      for (let i = 0; i < phones.length; i += IN_CHUNK) {
+        const { data, error } = await admin.from("cell_text_outreach").select("phone,school_id").in("phone", phones.slice(i, i + IN_CHUNK)).eq("status", "texted");
+        if (error) throw error;
+        (data || []).forEach((r) => texted.add(`${r.phone}|${r.school_id}`));
+      }
+      const nowIso3 = new Date().toISOString();
+      const rows = pairs.filter((x) => texted.has(`${x.phone}|${x.school_id}`)).map((x) => ({ phone: x.phone, school_id: x.school_id, status: "no_answer", note: "No answer after the follow-up text", updated_at: nowIso3 }));
+      if (rows.length) {
+        const { error } = await admin.from("cell_text_outreach").upsert(rows, { onConflict: "phone,school_id" });
+        if (error) throw error;
+      }
+      return NextResponse.json({ ok: true, moved: rows.length });
     }
     if (body.action === "follow_bulk") {
       const moves = (Array.isArray(body.moves) ? body.moves : []).slice(0, BULK_MAX);
