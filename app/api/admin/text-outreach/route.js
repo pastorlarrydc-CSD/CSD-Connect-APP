@@ -36,6 +36,7 @@
 //   { action: "mark_handled", items: [{phone, school_ids, kind}] }  -- close "Looks handled" cards (max 200 per call).
 //   { action: "keep_open", phone, school_ids }  -- keep a "Looks handled" card on the To-text list.
 //   { action: "not_him", phone, school_id }  -- remember that a suggested school is a different man.
+//   { action: "coop", phone, school_ids }  -- same coach at both schools: mark them a co-op and close the card.
 //
 // Reviewer-only (verifier / sysadmin), admin client for the reads and writes, same bearer-token
 // pattern as /api/admin/finish-line.
@@ -46,6 +47,9 @@ import { rankCandidates, checkFollow, checkClearStale, webQuery, schoolCore, cla
 import { searchWeb, serperLocationForState, parseModelJson, MODEL } from "@/lib/coachInfoLookup";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
+
+// SAME COACH AT BOTH SCHOOLS: the co-op shortcut writes this source to the change log.
+const COOP_SOURCE = "Text outreach - same coach at both schools; marked as a co-op / combined program";
 const PRIORITY_STATES = ["TX", "FL", "GA", "CA", "OH", "IN"];
 const SCHOOL_COLS = "id,name,city,state,hc_first_name,hc_last_name,hc_cell,hc_office,phone,verification_status";
 const TRACE_COLS = `${SCHOOL_COLS},is_closed`;
@@ -74,6 +78,99 @@ async function fetchAll(build) {
     if (!data || data.length < PAGE) break;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// SAVE + CO-OP helpers
+// ---------------------------------------------------------------------------------------------
+
+// Writes a coach's reply to one school: the new head coach's name and cell, or "the number is right".
+// Returns { code, body }. Used by the typed reply form.
+async function saveReply(admin, userId, { phone, schoolId, first, last, cell, confirmOnly, source }) {
+  const nowIso = new Date().toISOString();
+  const { data: school, error: sErr } = await admin
+    .from("schools")
+    .select("id,name,hc_first_name,hc_last_name,hc_cell,hc_office,phone,is_closed")
+    .eq("id", schoolId)
+    .maybeSingle();
+  if (sErr) throw sErr;
+  if (!school || school.is_closed) return { code: 404, body: { error: "That school is closed or not found." } };
+
+  const updates = {};
+  const logs = [];
+  const queue = (field, oldVal, newVal) => {
+    updates[field] = newVal;
+    logs.push({ school_id: schoolId, field_name: field, old_value: oldVal ?? null, new_value: newVal, source, changed_by: userId, changed_at: nowIso });
+  };
+
+  let nameChanged = false;
+  if (!confirmOnly) {
+    const f = clean(first);
+    const l = clean(last);
+    if (f && f !== clean(school.hc_first_name)) {
+      queue("hc_first_name", school.hc_first_name, f);
+      nameChanged = true;
+    }
+    if (l && l !== clean(school.hc_last_name)) {
+      queue("hc_last_name", school.hc_last_name, l);
+      nameChanged = true;
+    }
+    const cellRaw = clean(cell);
+    if (cellRaw) {
+      const c = last10(cellRaw);
+      if (c.length !== 10) return { code: 400, body: { error: "Enter the cell as a 10-digit number." } };
+      if (c === last10(school.hc_office) || c === last10(school.phone)) {
+        return { code: 400, body: { error: "That is the school's own phone line, not a cell. Enter the coach's cell." } };
+      }
+      if (c !== last10(school.hc_cell)) queue("hc_cell", school.hc_cell, c);
+    }
+    if (Object.keys(updates).length === 0) {
+      return { code: 400, body: { error: "Nothing new to save. Enter the new coach's cell or name, or use \"Number is right\"." } };
+    }
+    // A new head coach's name means the email on file may still be the OLD coach's, so flag the
+    // school for review instead of leaving a verified-looking record that can't be trusted.
+    if (nameChanged) {
+      updates.needs_review = true;
+      updates.needs_review_note = "Text outreach: a new head coach name was entered from a text reply. Confirm the email belongs to the new coach before the next send.";
+      updates.needs_review_marked_at = nowIso;
+      logs.push({ school_id: schoolId, field_name: "needs_review", old_value: null, new_value: "true", source, changed_by: userId, changed_at: nowIso });
+    }
+    const { error: uErr } = await admin.from("schools").update(updates).eq("id", schoolId);
+    if (uErr) throw uErr;
+    const { error: lErr } = await admin.from("school_change_log").insert(logs);
+    if (lErr) throw lErr;
+  }
+
+  const { error: pErr } = await admin
+    .from("cell_text_outreach")
+    .upsert([{ phone, school_id: schoolId, status: "replied", saved_at: nowIso, saved_by: userId, updated_at: nowIso }], { onConflict: "phone,school_id" });
+  if (pErr) throw pErr;
+  return { code: 200, body: { ok: true, saved_at: nowIso, changed: Object.keys(updates), flagged_for_review: nameChanged } };
+}
+
+// "Same coach at both schools": mark the schools as a co-op and close the card. Only for numbers that really are
+// the live cell at 2+ open schools.
+async function markCoop(admin, userId, phone, schoolIds) {
+  const nowIso = new Date().toISOString();
+  const live = await schoolsWithCell(admin, phone);
+  const liveIds = new Set(live.map((s) => s.id));
+  const ids = Array.from(new Set((schoolIds || []).map(Number).filter((x) => Number.isFinite(x) && liveIds.has(x))));
+  if (ids.length < 2) return { code: 400, body: { error: "This number is not the live cell at two or more open schools any more. Refresh the list." } };
+  const { data: rows, error } = await admin.from("schools").select("id,is_co_op").in("id", ids);
+  if (error) throw error;
+  const todo = (rows || []).filter((r) => r.is_co_op !== "Yes");
+  if (todo.length > 0) {
+    const { error: uErr } = await admin.from("schools").update({ is_co_op: "Yes" }).in("id", todo.map((r) => r.id));
+    if (uErr) throw uErr;
+    const logRows = todo.map((r) => ({ school_id: r.id, field_name: "is_co_op", old_value: r.is_co_op == null ? null : String(r.is_co_op), new_value: "Yes", source: COOP_SOURCE, changed_by: userId, changed_at: nowIso }));
+    const { error: lErr } = await admin.from("school_change_log").insert(logRows);
+    if (lErr) throw lErr;
+  }
+  const { error: pErr } = await admin
+    .from("cell_text_outreach")
+    .upsert(ids.map((school_id) => ({ phone, school_id, status: "replied", saved_at: nowIso, saved_by: userId, note: "coop", updated_at: nowIso })), { onConflict: "phone,school_id" });
+  if (pErr) throw pErr;
+  return { code: 200, body: { ok: true, saved_at: nowIso, marked: todo.length, schools: ids.length } };
 }
 
 
@@ -631,67 +728,24 @@ export async function POST(req) {
       return NextResponse.json({ ok: true, status, texted_at: status === "texted" ? nowIso : null });
     }
 
+    if (body.action === "coop") {
+      const r = await markCoop(admin, auth.user.id, phone, body.school_ids);
+      return NextResponse.json(r.body, { status: r.code });
+    }
+
     if (body.action === "save") {
       const schoolId = Number(body.school_id);
       if (!Number.isFinite(schoolId) || schoolId <= 0) return NextResponse.json({ error: "Unknown school." }, { status: 400 });
-      const { data: school, error: sErr } = await admin
-        .from("schools")
-        .select("id,name,hc_first_name,hc_last_name,hc_cell,hc_office,phone,is_closed")
-        .eq("id", schoolId)
-        .maybeSingle();
-      if (sErr) throw sErr;
-      if (!school || school.is_closed) return NextResponse.json({ error: "That school is closed or not found." }, { status: 404 });
-
-      const updates = {};
-      const logs = [];
-      const queue = (field, oldVal, newVal) => {
-        updates[field] = newVal;
-        logs.push({ school_id: schoolId, field_name: field, old_value: oldVal ?? null, new_value: newVal, source: "Text outreach (coach replied by text)", changed_by: auth.user.id, changed_at: nowIso });
-      };
-
-      let nameChanged = false;
-      if (!body.confirm_only) {
-        const first = clean(body.first_name);
-        const last = clean(body.last_name);
-        if (first && first !== clean(school.hc_first_name)) {
-          queue("hc_first_name", school.hc_first_name, first);
-          nameChanged = true;
-        }
-        if (last && last !== clean(school.hc_last_name)) {
-          queue("hc_last_name", school.hc_last_name, last);
-          nameChanged = true;
-        }
-        const cellRaw = clean(body.cell);
-        if (cellRaw) {
-          const c = last10(cellRaw);
-          if (c.length !== 10) return NextResponse.json({ error: "Enter the cell as a 10-digit number." }, { status: 400 });
-          if (c === last10(school.hc_office) || c === last10(school.phone)) {
-            return NextResponse.json({ error: "That is the school's own phone line, not a cell. Enter the coach's cell." }, { status: 400 });
-          }
-          if (c !== last10(school.hc_cell)) queue("hc_cell", school.hc_cell, c);
-        }
-        if (Object.keys(updates).length === 0) {
-          return NextResponse.json({ error: "Nothing new to save. Enter the new coach's cell or name, or use \"Number is right\"." }, { status: 400 });
-        }
-        // A new head coach's name means the email on file may still be the OLD coach's, so flag the
-        // school for review instead of leaving a verified-looking record that can't be trusted.
-        if (nameChanged) {
-          updates.needs_review = true;
-          updates.needs_review_note = "Text outreach: a new head coach name was entered from a text reply. Confirm the email belongs to the new coach before the next send.";
-          updates.needs_review_marked_at = nowIso;
-          logs.push({ school_id: schoolId, field_name: "needs_review", old_value: null, new_value: "true", source: "Text outreach (coach replied by text)", changed_by: auth.user.id, changed_at: nowIso });
-        }
-        const { error: uErr } = await admin.from("schools").update(updates).eq("id", schoolId);
-        if (uErr) throw uErr;
-        const { error: lErr } = await admin.from("school_change_log").insert(logs);
-        if (lErr) throw lErr;
-      }
-
-      const { error: pErr } = await admin
-        .from("cell_text_outreach")
-        .upsert([{ phone, school_id: schoolId, status: "replied", saved_at: nowIso, saved_by: auth.user.id, updated_at: nowIso }], { onConflict: "phone,school_id" });
-      if (pErr) throw pErr;
-      return NextResponse.json({ ok: true, saved_at: nowIso, changed: Object.keys(updates), flagged_for_review: nameChanged });
+      const r = await saveReply(admin, auth.user.id, {
+        phone,
+        schoolId,
+        first: body.first_name,
+        last: body.last_name,
+        cell: body.cell,
+        confirmOnly: Boolean(body.confirm_only),
+        source: "Text outreach (coach replied by text)",
+      });
+      return NextResponse.json(r.body, { status: r.code });
     }
 
     return NextResponse.json({ error: "Unknown action." }, { status: 400 });
