@@ -18,6 +18,9 @@
 // PASTE THEIR REPLY: paste what the coach texted and the name and cell are pulled out and filled in; you press Save.
 // SAME COACH AT BOTH SCHOOLS: one button marks a co-op.
 // ONE AT A TIME: a single card with keyboard keys (t text, c copy, a no answer, w wrong number, s skip, j next).
+// FOLLOW UP: a number texted 7+ days ago with no reply moves to the "Follow up" tab with a shorter second text; if that is also
+// ignored the card offers "Ask the AD" (queues the Ask-the-AD email, same checks as the Bounce Desk) or "No answer".
+// SCHOOL TIME: each card shows the time at the school and turns red before 8 am or after 9 pm there.
 // Data comes from /api/admin/text-outreach. The page remembers its tab, filters and scroll spot
 // (lib/rememberPlace.js) so leaving and coming back lands on the same card.
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -33,6 +36,7 @@ const TABS = [
   { key: "found", label: "Found where he went" },
   { key: "to_text", label: "To text" },
   { key: "waiting", label: "Waiting for reply" },
+  { key: "followup", label: "Follow up (7+ days)" },
   { key: "replied", label: "Replied: save details" },
   { key: "parked", label: "No answer / skipped" },
   { key: "handled", label: "Looks handled" },
@@ -61,6 +65,55 @@ function daysAgo(ts) {
   return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`;
 }
 
+const FOLLOWUP_DAYS = 7; // a texted number with no reply this long gets one follow-up text
+const NUDGE_NOTE = "nudged"; // saved on the number once the follow-up text has gone out
+const daysSince = (ts) => (ts ? Math.floor((Date.now() - new Date(ts).getTime()) / 86400000) : 0);
+const isNudged = (item) => item.note === NUDGE_NOTE;
+
+// Time at the school. States that span two zones use the zone most of the state is in (the badge says so).
+const STATE_TZ = {
+  CT: "America/New_York", DE: "America/New_York", DC: "America/New_York", GA: "America/New_York", ME: "America/New_York", MD: "America/New_York", MA: "America/New_York", NH: "America/New_York",
+  NJ: "America/New_York", NY: "America/New_York", NC: "America/New_York", OH: "America/New_York", PA: "America/New_York", RI: "America/New_York", SC: "America/New_York", VT: "America/New_York",
+  VA: "America/New_York", WV: "America/New_York", FL: "America/New_York", IN: "America/New_York", MI: "America/New_York", KY: "America/New_York",
+  AL: "America/Chicago", AR: "America/Chicago", IL: "America/Chicago", IA: "America/Chicago", LA: "America/Chicago", MN: "America/Chicago", MS: "America/Chicago", MO: "America/Chicago",
+  OK: "America/Chicago", WI: "America/Chicago", TX: "America/Chicago", KS: "America/Chicago", NE: "America/Chicago", ND: "America/Chicago", SD: "America/Chicago", TN: "America/Chicago",
+  AZ: "America/Phoenix", CO: "America/Denver", ID: "America/Denver", MT: "America/Denver", NM: "America/Denver", UT: "America/Denver", WY: "America/Denver",
+  CA: "America/Los_Angeles", NV: "America/Los_Angeles", OR: "America/Los_Angeles", WA: "America/Los_Angeles", AK: "America/Anchorage", HI: "Pacific/Honolulu",
+};
+const SPLIT_STATES = new Set(["FL", "IN", "KY", "KS", "MI", "NE", "ND", "OR", "SD", "TN", "TX", "ID"]);
+const TEXT_FROM_HOUR = 8; // no texts before 8 am at the school
+const TEXT_UNTIL_HOUR = 21; // ...or from 9 pm on
+
+function clockAt(tz, ms) {
+  try {
+    const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", hourCycle: "h23" }).format(new Date(ms)));
+    const label = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short" }).format(new Date(ms));
+    return { hour, label };
+  } catch {
+    return null;
+  }
+}
+
+// One entry per time zone the card touches: { tz, label, states, bad: "" | "too early" | "too late", split }
+function schoolClocks(item, ms) {
+  const by = new Map();
+  [...(item.targets || []), ...(item.context || [])].forEach((s) => {
+    const tz = STATE_TZ[s.state];
+    if (!tz) return;
+    if (!by.has(tz)) by.set(tz, { tz, states: new Set(), split: false });
+    const e = by.get(tz);
+    e.states.add(s.state);
+    if (SPLIT_STATES.has(s.state)) e.split = true;
+  });
+  const out = [];
+  by.forEach((e) => {
+    const c = clockAt(e.tz, ms);
+    if (!c) return;
+    out.push({ tz: e.tz, label: c.label, states: Array.from(e.states).sort().join(", "), split: e.split, bad: c.hour < TEXT_FROM_HOUR ? "too early" : c.hour >= TEXT_UNTIL_HOUR ? "too late" : "" });
+  });
+  return out;
+}
+
 // Same last name at every school: probably one coach running a co-op, not an out-of-date record.
 function sameCoach(item) {
   if (item.type !== "duplicate" || item.targets.length < 2) return false;
@@ -70,7 +123,7 @@ function sameCoach(item) {
 
 function stageOf(item) {
   if (item.all_saved || item.auto_closed) return "done";
-  if (item.status === "texted") return "waiting";
+  if (item.status === "texted") return item.texted_at && daysSince(item.texted_at) >= FOLLOWUP_DAYS ? "followup" : "waiting";
   if (item.status === "replied") return "replied";
   if (item.status === "no_answer" || item.status === "wrong_number" || item.status === "skip") return "parked";
   if (item.looks_handled) return "handled";
@@ -85,12 +138,36 @@ function joinList(list) {
 }
 
 // The message Larry sends. Short, one question, with an easy way out.
-function buildMessage(item, trace) {
+function greetFor(item) {
   const lasts =
     item.type === "duplicate"
       ? Array.from(new Set(item.targets.map((t) => t.last).filter(Boolean)))
       : [item.targets[0]?.departed_last].filter(Boolean);
-  const hi = lasts.length === 1 ? `Hi Coach ${lasts[0]}` : "Hi Coach";
+  return lasts.length === 1 ? `Hi Coach ${lasts[0]}` : "Hi Coach";
+}
+
+// The second text, sent once when the first got no reply in 7+ days. Shorter, one question.
+function buildFollowup(item) {
+  const intro = `${greetFor(item)}, Larry DeVooght again with Collegiate Sports Data. Sorry to bug you, just one quick question.`;
+  const stop = " Reply STOP and I won't text again.";
+  if (item.type === "duplicate") {
+    return `${intro} Which of ${joinList(item.targets.map(schoolLabel))} are you head football coach at now, and who coaches the other? A name and cell is all I need. Thank you!${stop}`;
+  }
+  if (item.type === "moved") {
+    const now = joinList(item.context.map(schoolLabel));
+    const was = joinList(item.targets.map(schoolLabel));
+    return `${intro} Are you the head football coach at ${now}? And who is the head coach at ${was} now, with their cell? Thank you!${stop}`;
+  }
+  return `${intro} Who is the head football coach at ${item.targets[0].name} now, and what is their best cell number? Thank you!${stop}`;
+}
+
+// What the card should say right now: the follow-up text once a number has waited 7+ days (and has not had it yet), else the first text.
+function messageFor(item, trace) {
+  return stageOf(item) === "followup" && !isNudged(item) ? buildFollowup(item) : buildMessage(item, trace);
+}
+
+function buildMessage(item, trace) {
+  const hi = greetFor(item);
   const intro = `${hi}, this is Larry DeVooght with Collegiate Sports Data.`;
   const stop = " Reply STOP and I won't text again.";
   if (item.type === "duplicate") {
@@ -336,8 +413,11 @@ function TracePanel({ item, trace, traceBusy, web, webBusy, busy, onTrace, onWeb
   );
 }
 
-function PhoneCard({ onTextIt, onCoop, item, stage, onMarkHandled, onKeepOpen, trace, traceBusy, web, webBusy, onTrace, onWeb, onFollow, onNotHim, onClearStale, onSearch, draft, forms, busy, errorMap, copied, onDraft, onCopy, onStatus, onForm, onSave, formOpen, onToggleForm }) {
-  const msg = draft ?? buildMessage(item, trace);
+function PhoneCard({ clock, onAskAd, adNote, onNoAnswer, onTextIt, onCoop, item, stage, onMarkHandled, onKeepOpen, trace, traceBusy, web, webBusy, onTrace, onWeb, onFollow, onNotHim, onClearStale, onSearch, draft, forms, busy, errorMap, copied, onDraft, onCopy, onStatus, onForm, onSave, formOpen, onToggleForm }) {
+  const msg = draft ?? messageFor(item, trace);
+  const clocks = schoolClocks(item, clock);
+  const nudged = isNudged(item);
+  const showAskAd = stage === "followup" || (stage === "parked" && item.status === "no_answer");
   const isBusy = Boolean(busy[item.key]);
   const statusLabel = { texted: "Texted", replied: "Replied", no_answer: "No answer", wrong_number: "Wrong number", skip: "Skipped" }[item.status] || "";
   const showForm = formOpen || stage === "replied";
@@ -381,6 +461,44 @@ function PhoneCard({ onTextIt, onCoop, item, stage, onMarkHandled, onKeepOpen, t
       </div>
 
       <div style={{ fontSize: 12.5, color: "#697386", margin: "6px 0 8px" }}>{whyLine(item)}</div>
+
+      {clocks.length > 0 && stage !== "done" && (
+        <div style={{ fontSize: 12.5, margin: "0 0 8px", display: "flex", gap: 14, flexWrap: "wrap" }}>
+          {clocks.map((c) => (
+            <span
+              key={c.tz}
+              style={{ color: c.bad ? "#b3261e" : "#1e7145", fontWeight: c.bad ? 700 : 500 }}
+              title={c.split ? "This state spans two time zones. The time shown is for the zone most of the state is in." : "Time at the school right now"}
+            >
+              At the school now: {c.label} ({c.states}){c.split ? "*" : ""}
+              {c.bad ? ` · ${c.bad} to text` : ""}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {showAskAd && (
+        <div style={{ margin: "0 0 8px", padding: "7px 10px", background: "#f1f5fb", border: "1px solid #d3dff2", borderRadius: 8, fontSize: 12.5 }}>
+          {stage === "followup" && (
+            <div style={{ marginBottom: 6 }}>
+              <strong>{nudged ? "Still nothing after the follow-up." : `No reply in ${daysSince(item.texted_at)} days.`}</strong>{" "}
+              {nudged ? "Ask the athletic director who the coach is, or move this number to No answer." : "The message below is a shorter follow-up. Send it once, or skip straight to the athletic director."}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <button type="button" className="btn btn-sm btn-primary" disabled={isBusy} onClick={() => onAskAd(item)} title="Queues the Ask-the-AD email for each school on this card. Nothing is sent until you send it from Check-in Emails.">
+              {isBusy ? "Working…" : "Ask the AD instead"}
+            </button>
+            {stage === "followup" && nudged && (
+              <button type="button" className="btn btn-sm" disabled={isBusy} onClick={() => onNoAnswer(item)}>
+                Move to No answer
+              </button>
+            )}
+            <span style={{ color: "#697386" }}>Emails each school's athletic director. Their answer comes back to Replies / the Bounce Desk.</span>
+          </div>
+          {adNote && <div style={{ marginTop: 6, color: adNote.ok ? "#1e7145" : "#8a6100", fontWeight: 600 }}>{adNote.text}</div>}
+        </div>
+      )}
 
       {sameCoach(item) && stage !== "done" && (
         <div style={{ margin: "0 0 8px", padding: "7px 10px", background: "#eef6f0", border: "1px solid #cfe3d6", borderRadius: 8, fontSize: 12.5, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -464,7 +582,7 @@ function PhoneCard({ onTextIt, onCoop, item, stage, onMarkHandled, onKeepOpen, t
         )}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
           <button type="button" className="btn btn-sm btn-gold" disabled={isBusy} onClick={() => onTextIt(item)} title="Copies the message, opens your messaging app and marks this number texted.">
-            {copied === `textit-${item.key}` ? "Copied. Opening messages…" : stage === "to_text" ? "Text it" : "Text it again"}
+            {copied === `textit-${item.key}` ? "Copied. Opening messages…" : stage === "to_text" ? "Text it" : stage === "followup" && !nudged ? "Text the follow-up" : "Text it again"}
           </button>
           <button type="button" className="btn btn-sm" onClick={() => onCopy(`msg-${item.key}`, msg)}>
             {copied === `msg-${item.key}` ? "Copied!" : "Copy message"}
@@ -480,7 +598,7 @@ function PhoneCard({ onTextIt, onCoop, item, stage, onMarkHandled, onKeepOpen, t
               Back to "To text"
             </button>
           )}
-          {(stage === "to_text" || stage === "waiting") && (
+          {(stage === "to_text" || stage === "waiting" || stage === "followup") && (
             <>
               <button type="button" className="btn btn-sm" disabled={isBusy} onClick={() => onStatus(item, "no_answer")}>
                 No answer
@@ -615,6 +733,14 @@ export default function TextOutreachPage() {
   const [focus, setFocus] = useState(Boolean(savedPlace?.focus));
   const [focusIdx, setFocusIdx] = useState(0);
   const [legendOpen, setLegendOpen] = useState(true);
+  const [clock, setClock] = useState(() => Date.now()); // ticks each minute so the school times stay right
+  const [adNotes, setAdNotes] = useState({}); // item.key -> { ok, text } after "Ask the AD instead"
+  const [adBulk, setAdBulk] = useState({ phase: "idle", data: null, note: "" });
+  const [moveNote, setMoveNote] = useState("");
+  useEffect(() => {
+    const t = setInterval(() => setClock(Date.now()), 60000);
+    return () => clearInterval(t);
+  }, []);
   const scanStop = useRef(false);
   const copyTimer = useRef(null);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
@@ -664,7 +790,7 @@ export default function TextOutreachPage() {
   }, [items, typeFilter, stateFilter, search]);
   const foundItems = useMemo(() => base.filter((i) => i.type === "departed" && stageOf(i) !== "done" && topGood(traces[i.phone])), [base, traces]);
   const counts = useMemo(() => {
-    const c = { found: foundItems.length, to_text: 0, waiting: 0, replied: 0, parked: 0, handled: 0, done: 0 };
+    const c = { found: foundItems.length, to_text: 0, waiting: 0, followup: 0, replied: 0, parked: 0, handled: 0, done: 0 };
     base.forEach((i) => {
       c[stageOf(i)] += 1;
     });
@@ -768,14 +894,19 @@ export default function TextOutreachPage() {
   const setBusyFlag = (k, v) => setBusy((p) => ({ ...p, [k]: v }));
   const setErr = (k, msg) => setErrorMap((p) => ({ ...p, [k]: msg }));
 
-  async function setStatus(item, status) {
+  async function setStatus(item, status, note) {
     setBusyFlag(item.key, true);
     setErr(item.key, "");
     try {
-      const res = await authedFetch("/api/admin/text-outreach", { method: "POST", body: JSON.stringify({ action: "status", phone: item.phone, school_ids: item.targets.map((t) => t.id), status }) });
+      // A number that was "nudged" before and is texted afresh (or put back to "To text") starts clean.
+      let sendNote = note;
+      if (typeof sendNote !== "string" && isNudged(item) && (status === "reset" || status === "texted")) sendNote = "";
+      const payload = { action: "status", phone: item.phone, school_ids: item.targets.map((t) => t.id), status };
+      if (typeof sendNote === "string") payload.note = sendNote;
+      const res = await authedFetch("/api/admin/text-outreach", { method: "POST", body: JSON.stringify(payload) });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Could not save.");
-      setItems((prev) => prev.map((i) => (i.key === item.key ? { ...i, status: json.status, texted_at: json.texted_at || (status === "texted" ? new Date().toISOString() : i.texted_at) } : i)));
+      setItems((prev) => prev.map((i) => (i.key === item.key ? { ...i, status: json.status, note: typeof sendNote === "string" ? sendNote : i.note, texted_at: json.texted_at || (status === "texted" ? new Date().toISOString() : i.texted_at) } : i)));
     } catch (err) {
       setErr(item.key, err.message);
     } finally {
@@ -823,9 +954,13 @@ export default function TextOutreachPage() {
   // "Text it": copy the message, open the messaging app, mark the number texted.
   function textIt(item) {
     if (busy[item.key]) return;
-    const msg = drafts[item.key] ?? buildMessage(item, traces[item.phone]);
+    const stage = stageOf(item);
+    const late = schoolClocks(item, Date.now()).find((c) => c.bad);
+    if (late && !window.confirm(`It is ${late.label} at the school (${late.states}), which is ${late.bad} to text. Text it anyway?`)) return;
+    const msg = drafts[item.key] ?? messageFor(item, traces[item.phone]);
     copyText(`textit-${item.key}`, msg);
-    if (stageOf(item) === "to_text") setStatus(item, "texted");
+    if (stage === "to_text") setStatus(item, "texted");
+    else if (stage === "followup" && !isNudged(item)) setStatus(item, "texted", NUDGE_NOTE);
     window.location.href = `sms:+1${item.phone}?body=${encodeURIComponent(msg)}`;
   }
 
@@ -991,6 +1126,80 @@ export default function TextOutreachPage() {
     }
   }
 
+  // ---- ask the AD (Text Outreach version of the Bounce Desk button) ----
+  const adReasonText = (r) => `${r.school}: ${r.why}`;
+  async function askAdForItem(item) {
+    const ids = item.targets.filter((t) => !t.saved_at).map((t) => t.id);
+    if (ids.length === 0) return;
+    setBusyFlag(item.key, true);
+    setErr(item.key, "");
+    try {
+      const res = await authedFetch("/api/admin/bounce-desk", { method: "POST", body: JSON.stringify({ action: "ask_ad_phone", school_ids: ids, dry_run: false }) });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not queue that.");
+      const q = Number(json.queued || 0);
+      const why = (json.skipped || []).map(adReasonText).join(" ");
+      const text = q > 0
+        ? `Queued ${q} email${q === 1 ? "" : "s"} to the athletic director${q === 1 ? "" : "s"}.${json.test_mode ? " Ask-the-AD is in test mode, so nothing goes out until you turn real sending on in Check-in Emails." : " Send it from Check-in Emails."}${why ? " Not queued: " + why : ""}`
+        : `Nothing queued. ${why || "These schools can't be asked right now."}`;
+      setAdNotes((p) => ({ ...p, [item.key]: { ok: q > 0, text } }));
+    } catch (err) {
+      setErr(item.key, err.message);
+    } finally {
+      setBusyFlag(item.key, false);
+    }
+  }
+
+  // The first 25 numbers on the Follow up tab: check who can be asked, then queue them on a second click.
+  async function adBulkCheck() {
+    const list = rows.filter((i) => stageOf(i) === "followup").slice(0, 25);
+    const ids = Array.from(new Set(list.flatMap((i) => i.targets.filter((t) => !t.saved_at).map((t) => t.id)))).slice(0, 50);
+    if (ids.length === 0) return;
+    setAdBulk({ phase: "working", data: null, note: "" });
+    try {
+      const res = await authedFetch("/api/admin/bounce-desk", { method: "POST", body: JSON.stringify({ action: "ask_ad_phone", school_ids: ids, dry_run: true }) });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not check that.");
+      setAdBulk({ phase: "preview", data: { ids, eligible: json.eligible || [], skipped: json.skipped || [] }, note: "" });
+    } catch (err) {
+      setAdBulk({ phase: "idle", data: null, note: err.message });
+    }
+  }
+  async function adBulkQueue() {
+    const d = adBulk.data;
+    if (!d || d.eligible.length === 0) return;
+    setAdBulk({ phase: "working", data: d, note: "" });
+    try {
+      const res = await authedFetch("/api/admin/bounce-desk", { method: "POST", body: JSON.stringify({ action: "ask_ad_phone", school_ids: d.eligible.map((e) => e.school_id), dry_run: false }) });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not queue those.");
+      setAdBulk({ phase: "idle", data: null, note: `Queued ${n(json.queued || 0)} email${json.queued === 1 ? "" : "s"} to athletic directors.${json.test_mode ? " Ask-the-AD is in test mode: nothing goes out until real sending is on in Check-in Emails." : " Send them from Check-in Emails."}` });
+    } catch (err) {
+      setAdBulk({ phase: "preview", data: d, note: err.message });
+    }
+  }
+
+  // Numbers that got the follow-up text and still said nothing: move them all to "No answer".
+  async function moveSilent() {
+    const list = rows.filter((i) => stageOf(i) === "followup" && isNudged(i));
+    if (list.length === 0) return;
+    setMoveNote("Moving…");
+    let moved = 0;
+    try {
+      for (let i = 0; i < list.length; i += 300) {
+        const part = list.slice(i, i + 300);
+        const { res, json } = await postJson({ action: "bulk_no_answer", items: part.map((it) => ({ phone: it.phone, school_ids: it.targets.map((t) => t.id) })) });
+        if (!res.ok) throw new Error(json.error || "Could not move those.");
+        moved += Number(json.moved || 0);
+        const keys = new Set(part.map((it) => it.key));
+        setItems((prev) => prev.map((it) => (keys.has(it.key) ? { ...it, status: "no_answer", note: "No answer after the follow-up text" } : it)));
+      }
+      setMoveNote(`Moved ${n(list.length)} number${list.length === 1 ? "" : "s"} to No answer.`);
+    } catch (err) {
+      setMoveNote(`Stopped after ${n(moved)}: ${err.message}`);
+    }
+  }
+
   async function markAllHandled() {
     const list = rows.filter((i) => i.looks_handled);
     if (list.length === 0) return;
@@ -1070,9 +1279,9 @@ export default function TextOutreachPage() {
       const item = kbRef.current.item;
       if (!item || busy[item.key]) return false;
       const stage = stageOf(item);
-      const open = stage === "to_text" || stage === "waiting";
+      const open = stage === "to_text" || stage === "waiting" || stage === "followup";
       if (key === "t" && stage !== "done") return textIt(item), true;
-      if (key === "c") return copyText(`msg-${item.key}`, drafts[item.key] ?? buildMessage(item, traces[item.phone])), true;
+      if (key === "c") return copyText(`msg-${item.key}`, drafts[item.key] ?? messageFor(item, traces[item.phone])), true;
       if (key === "n") return copyText(`num-${item.key}`, fmtPhone(item.phone)), true;
       if (key === "a" && open) return setStatus(item, "no_answer"), true;
       if (key === "w" && open) return setStatus(item, "wrong_number"), true;
@@ -1103,6 +1312,10 @@ export default function TextOutreachPage() {
         key={item.key}
         item={item}
         stage={stageOf(item)}
+        clock={clock}
+        onAskAd={askAdForItem}
+        adNote={adNotes[item.key]}
+        onNoAnswer={(it) => setStatus(it, "no_answer", "No answer after the follow-up text")}
         onTextIt={textIt}
         onCoop={markCoop}
         onMarkHandled={markHandled}
@@ -1322,6 +1535,44 @@ export default function TextOutreachPage() {
             </button>
           </div>
 
+          {tab === "followup" && (
+            <div className="card" style={{ marginBottom: 10, padding: "10px 14px", background: "#f1f5fb", border: "1px solid #d3dff2" }}>
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                These numbers were texted {FOLLOWUP_DAYS}+ days ago and nobody answered. "Text the follow-up" sends one shorter second text (the message on each card is already the follow-up). If that is ignored too, ask the athletic director or move the number to No answer.
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <button type="button" className="btn btn-sm btn-primary" disabled={adBulk.phase === "working" || rows.length === 0} onClick={adBulkCheck}>
+                  {adBulk.phase === "working" ? "Working…" : "Ask the AD for the first 25 here"}
+                </button>
+                <button type="button" className="btn btn-sm" disabled={!rows.some((i) => isNudged(i))} onClick={moveSilent}>
+                  Move the {n(rows.filter((i) => isNudged(i)).length)} that ignored the follow-up to No answer
+                </button>
+                {moveNote && <span style={{ fontSize: 12.5 }}>{moveNote}</span>}
+                {adBulk.note && <span style={{ fontSize: 12.5 }}>{adBulk.note}</span>}
+              </div>
+              {adBulk.phase === "preview" && adBulk.data && (
+                <div style={{ marginTop: 8, fontSize: 12.5 }}>
+                  <div style={{ marginBottom: 4 }}>
+                    <strong>Check only. Nothing is queued yet.</strong> {adBulk.data.eligible.length} can be asked, {adBulk.data.skipped.length} cannot.
+                  </div>
+                  {adBulk.data.skipped.slice(0, 12).map((r) => (
+                    <div key={r.school_id} style={{ color: "#8a6100", padding: "1px 0" }}>
+                      {r.school}: {r.why}
+                    </div>
+                  ))}
+                  {adBulk.data.skipped.length > 12 && <div style={{ color: "#697386" }}>…and {adBulk.data.skipped.length - 12} more.</div>}
+                  <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                    <button type="button" className="btn btn-sm btn-primary" disabled={adBulk.data.eligible.length === 0} onClick={adBulkQueue}>
+                      Queue the {adBulk.data.eligible.length} that can be asked
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={() => setAdBulk({ phase: "idle", data: null, note: "" })}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {tab === "handled" && rows.length > 0 && (
             <div className="card" style={{ marginBottom: 10, padding: "10px 14px", background: "#fff8e8", border: "1px solid #ecd9a6" }}>
               <div style={{ fontSize: 12.5, marginBottom: 6 }}>
@@ -1334,7 +1585,7 @@ export default function TextOutreachPage() {
             </div>
           )}
           {rows.length === 0 ? (
-            <div className="empty-state">{tab === "to_text" ? "Nothing left to text with these filters." : tab === "found" ? "Nothing yet. Press \"Look up every departed coach\" above and the matches will show here." : "Nothing here yet."}</div>
+            <div className="empty-state">{tab === "to_text" ? "Nothing left to text with these filters." : tab === "followup" ? "Nobody has waited 7 days yet." : tab === "found" ? "Nothing yet. Press \"Look up every departed coach\" above and the matches will show here." : "Nothing here yet."}</div>
           ) : (
             focus && current ? (
               <>
