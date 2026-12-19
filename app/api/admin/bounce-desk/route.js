@@ -41,6 +41,7 @@ import { findSharedWarnings } from "@/lib/sharedEmail";
 import { emailKey, domainOf, isPersonalDomain } from "@/lib/bounceIntake";
 import { AD_ASK_CAMPAIGN, AD_ASK_SUBJECT, AD_REMIND_DAYS, AD_ASK_REPEAT_DAYS, adAskSnapshot, isAdAsk, isVacantCoach, isNoEmailCoach, makeToken, normEmail, validEmail } from "@/lib/checkin";
 import { normalizeXUrl, normalizeFacebookUrl, isValidEmail } from "@/lib/needsReviewEdit";
+import { emailProblem } from "@/lib/emailCutOff";
 import { decodeReason, patternInsight, rankCandidates, diagnoseAddress, searchLinks, validAddress, parseResendTime } from "@/lib/bounceDesk";
 
 export const maxDuration = 60;
@@ -802,18 +803,18 @@ async function saveEdit(admin, user, body) {
     const v = clean(fields[f]);
     if (v === clean(school[f])) continue;
     if (v.length > 200) throw Object.assign(new Error(`${f} is too long.`), { status: 400 });
-    if ((f === "hc_email" || f === "ad_email") && v && !validAddress(v)) throw Object.assign(new Error(`"${v}" doesn't look like an email address.`), { status: 400 });
+    if ((f === "hc_email" || f === "ad_email") && v && !validAddress(v)) throw Object.assign(new Error(emailProblem(v) || `"${v}" doesn't look like an email address.`), { status: 400 });
     update[f] = v || null;
     changes.push({ school_id: schoolId, field_name: f, old_value: school[f] || null, new_value: v || null, source, changed_by: user.id });
   }
   // Social media: the coach on X, Facebook, and the "looked, found none" box. Links are cleaned the same way
   // Needs Review cleans them. Saving a link also clears the "none found" box.
   const socialSource = `Bounce Desk - social media (${HOW_LABEL[how]})`;
-  for (const [f, norm, label] of [["hc_twitter", normalizeXUrl, "X"], ["hc_facebook", normalizeFacebookUrl, "Facebook"]]) {
+  for (const [f, norm, label] of [["hc_twitter", normalizeXUrl, "X"], ["hc_facebook", normalizeFacebookUrl, "Facebook or Instagram"]]) {
     if (!(f in fields)) continue;
     const raw = clean(fields[f]);
     const v = norm(raw);
-    if (v === null) throw Object.assign(new Error(`"${raw}" doesn't look like a ${label} ${f === "hc_twitter" ? "handle or link (try @CoachName or x.com/CoachName)" : "link (try facebook.com/PageName)"}.`), { status: 400 });
+    if (v === null) throw Object.assign(new Error(`"${raw}" doesn't look like a ${label} ${f === "hc_twitter" ? "handle or link (try @CoachName or x.com/CoachName)" : "link (try facebook.com/PageName or instagram.com/name)"}.`), { status: 400 });
     if (v === clean(school[f])) continue;
     update[f] = v || null;
     changes.push({ school_id: schoolId, field_name: f, old_value: school[f] || null, new_value: v || null, source: socialSource, changed_by: user.id });
