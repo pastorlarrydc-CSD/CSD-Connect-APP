@@ -30,7 +30,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseRouteClient } from "@/lib/supabase/routeClient";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { compareSuggestion, isFreshAiCheck, AI_TRUSTED_MODE, summarizeEvidence } from "@/lib/needsReviewAi";
-import { BACKUP_FIELDS, isValidEmail, normalizeXUrl, normalizeFacebookUrl } from "@/lib/needsReviewEdit";
+import { BACKUP_FIELDS, isValidEmail, normalizeXUrl, normalizeFacebookUrl, normalizeInstagramUrl, facebookLinkProblem, instagramLinkProblem } from "@/lib/needsReviewEdit";
 import { emailProblem } from "@/lib/emailCutOff";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
@@ -137,9 +137,9 @@ export async function GET(req) {
     const siteBySchool = new Map();
     for (let i = 0; i < schoolRows.length; i += 200) {
       const chunk = schoolRows.slice(i, i + 200).map((s) => s.id);
-      const { data: sites, error: sitesErr } = await admin.from("schools").select("id,athletics_url,website,addr1,addr2,zip,county,is_co_op,ad_name,ad_email,hc_twitter,x_twitter,hc_facebook").in("id", chunk);
+      const { data: sites, error: sitesErr } = await admin.from("schools").select("id,athletics_url,website,addr1,addr2,zip,county,is_co_op,ad_name,ad_email,hc_twitter,x_twitter,hc_facebook,hc_instagram").in("id", chunk);
       if (sitesErr) throw sitesErr;
-      (sites || []).forEach((r) => siteBySchool.set(r.id, { athletics_url: r.athletics_url || null, website: r.website || null, addr1: r.addr1 || null, addr2: r.addr2 || null, zip: r.zip || null, county: r.county || null, is_co_op: r.is_co_op || null, ad_name: r.ad_name || null, ad_email: r.ad_email || null, hc_twitter: r.hc_twitter || null, x_twitter: r.x_twitter || null, hc_facebook: r.hc_facebook || null }));
+      (sites || []).forEach((r) => siteBySchool.set(r.id, { athletics_url: r.athletics_url || null, website: r.website || null, addr1: r.addr1 || null, addr2: r.addr2 || null, zip: r.zip || null, county: r.county || null, is_co_op: r.is_co_op || null, ad_name: r.ad_name || null, ad_email: r.ad_email || null, hc_twitter: r.hc_twitter || null, x_twitter: r.x_twitter || null, hc_facebook: r.hc_facebook || null, hc_instagram: r.hc_instagram || null }));
     }
     // What the AI found for a school, trimmed to what Quick Fix shows. Null when
     // there is no result, or it is older than AI_CHECK_MAX_AGE_DAYS.
@@ -167,7 +167,7 @@ export async function GET(req) {
       };
     };
     const schoolsWithAi = schoolRows.map((row) => {
-      const s = { ...row, ...(siteBySchool.get(row.id) || { athletics_url: null, website: null, addr1: null, addr2: null, zip: null, county: null, is_co_op: null, ad_name: null, ad_email: null, hc_twitter: null, x_twitter: null, hc_facebook: null }) };
+      const s = { ...row, ...(siteBySchool.get(row.id) || { athletics_url: null, website: null, addr1: null, addr2: null, zip: null, county: null, is_co_op: null, ad_name: null, ad_email: null, hc_twitter: null, x_twitter: null, hc_facebook: null, hc_instagram: null }) };
       const it = aiBySchool.get(s.id);
       if (!it) return { ...s, ai_check: null };
       // Only re_verify runs count (see AI_TRUSTED_MODE) -- results from
@@ -235,7 +235,7 @@ export async function POST(req) {
     const admin = getSupabaseAdminClient();
     const { data: school, error: fetchErr } = await admin
       .from("schools")
-      .select("id,hc_email,ad_name,ad_email,hc_twitter,hc_facebook")
+      .select("id,hc_email,ad_name,ad_email,hc_twitter,hc_facebook,hc_instagram")
       .eq("id", schoolId)
       .maybeSingle();
     if (fetchErr || !school) return NextResponse.json({ error: "School not found." }, { status: 404 });
@@ -258,8 +258,12 @@ export async function POST(req) {
         wanted[f] = x;
       } else if (f === "hc_facebook") {
         const fb = normalizeFacebookUrl(raw);
-        if (!fb) return NextResponse.json({ error: `"${raw}" doesn't look like a Facebook or Instagram link.` }, { status: 400 });
+        if (!fb) return NextResponse.json({ error: facebookLinkProblem(raw) }, { status: 400 });
         wanted[f] = fb;
+      } else if (f === "hc_instagram") {
+        const ig = normalizeInstagramUrl(raw);
+        if (!ig) return NextResponse.json({ error: instagramLinkProblem(raw) }, { status: 400 });
+        wanted[f] = ig;
       } else {
         wanted[f] = raw;
       }
@@ -287,7 +291,7 @@ export async function POST(req) {
     return NextResponse.json({
       ok: true,
       changed: changes.map((c) => c.field_name),
-      school: { ad_name: next.ad_name || null, ad_email: next.ad_email || null, hc_twitter: next.hc_twitter || null, hc_facebook: next.hc_facebook || null },
+      school: { ad_name: next.ad_name || null, ad_email: next.ad_email || null, hc_twitter: next.hc_twitter || null, hc_facebook: next.hc_facebook || null, hc_instagram: next.hc_instagram || null },
     });
   } catch (err) {
     console.error("needs-review backup POST error", err);
