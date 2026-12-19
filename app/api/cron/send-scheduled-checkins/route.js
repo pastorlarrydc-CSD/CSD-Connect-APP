@@ -19,6 +19,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { normEmail, buildEmail, sendViaResend } from "@/lib/checkin";
+import { guardSend, GUARD_COLS } from "@/lib/sendGuard";
 import {
   SCHEDULE_KEY,
   SCHEDULE_LAST_KEY,
@@ -200,6 +201,32 @@ export async function GET(req) {
     });
     for (const sk of skippedNow) await admin.from("checkin_sends").update({ status: "skipped", skip_reason: sk.why }).eq("id", sk.id);
 
+    // Last look at the school's record: if the address changed since this was queued the email is held (the new address
+    // has not been checked); if only a name or phone changed the saved details are refreshed so the greeting is right.
+    if (rows.length) {
+      const schoolById = new Map();
+      for (const part of chunk(Array.from(new Set(rows.map((r) => r.school_id))), IN_CHUNK)) {
+        const { data: sc, error: scErr } = await admin.from("schools").select(GUARD_COLS).in("id", part);
+        if (scErr) throw scErr;
+        (sc || []).forEach((s) => schoolById.set(s.id, s));
+      }
+      const keep = [];
+      for (const r of rows) {
+        const g = guardSend(r, schoolById.get(r.school_id));
+        if (g.action === "hold") {
+          skippedNow.push({ id: r.id, why: g.reason });
+          await admin.from("checkin_sends").update({ status: "skipped", skip_reason: g.reason }).eq("id", r.id).eq("status", "queued");
+          continue;
+        }
+        if (g.action === "refresh") {
+          r.snapshot = g.snapshot;
+          await admin.from("checkin_sends").update({ snapshot: g.snapshot }).eq("id", r.id);
+        }
+        keep.push(r);
+      }
+      rows = keep;
+    }
+
     // Claim the rows so a second run (or a manual click) can't send them twice.
     if (rows.length) {
       const { data: claimed, error: clErr } = await admin.from("checkin_sends").update({ status: "sending" }).in("id", rows.map((r) => r.id)).eq("status", "queued").select("id");
@@ -251,7 +278,7 @@ export async function GET(req) {
       if (!count) await admin.from("checkin_campaigns").update({ status: "done" }).eq("id", id);
     }
 
-    const note = stopped ? `Stopped: ${stopped}` : `Sent ${sent}${failed ? `, ${failed} failed` : ""}${skippedNow.length ? `, ${skippedNow.length} skipped (bounced or unsubscribed)` : ""}.${level === "slow" ? " Allowance halved: bounces are above the slow-down level." : ""}`;
+    const note = stopped ? `Stopped: ${stopped}` : `Sent ${sent}${failed ? `, ${failed} failed` : ""}${skippedNow.length ? `, ${skippedNow.length} skipped (bounced, unsubscribed or changed)` : ""}.${level === "slow" ? " Allowance halved: bounces are above the slow-down level." : ""}`;
     await saveLast(admin, { sent, failed, skipped: skippedNow.length, by_state: byState, note, waiting: Math.max(waiting - sent, 0), cap, breaker: level });
     return NextResponse.json({ sent, failed, skipped: skippedNow.length, by_state: byState, stopped, breaker: level });
   } catch (err) {
