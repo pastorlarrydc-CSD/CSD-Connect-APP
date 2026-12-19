@@ -34,6 +34,7 @@ import {
   buildEmail,
   sendViaResend,
 } from "@/lib/checkin";
+import { guardSend, GUARD_COLS } from "@/lib/sendGuard";
 
 export const maxDuration = 60;
 
@@ -550,6 +551,31 @@ export async function POST(req) {
           return !why;
         });
         for (const sk of skippedNow) await admin.from("checkin_sends").update({ status: "skipped", skip_reason: sk.why }).eq("id", sk.id);
+        // Last look at the school's record: if the address changed since this was queued the email is held (the new
+        // address has not been checked); if only a name or phone changed the saved details are refreshed.
+        if (rows.length) {
+          const schoolById = new Map();
+          for (const part of chunk(Array.from(new Set(rows.map((r) => r.school_id))), IN_CHUNK)) {
+            const { data: sc, error: scErr } = await admin.from("schools").select(GUARD_COLS).in("id", part);
+            if (scErr) throw scErr;
+            (sc || []).forEach((s) => schoolById.set(s.id, s));
+          }
+          const keep = [];
+          for (const r of rows) {
+            const g = guardSend(r, schoolById.get(r.school_id));
+            if (g.action === "hold") {
+              skippedNow.push({ id: r.id, why: g.reason });
+              await admin.from("checkin_sends").update({ status: "skipped", skip_reason: g.reason }).eq("id", r.id).eq("status", "queued");
+              continue;
+            }
+            if (g.action === "refresh") {
+              r.snapshot = g.snapshot;
+              await admin.from("checkin_sends").update({ snapshot: g.snapshot }).eq("id", r.id);
+            }
+            keep.push(r);
+          }
+          rows = keep;
+        }
         // Claim the rows so a double click can't send them twice.
         if (rows.length) {
           const { data: claimed, error: clErr } = await admin
