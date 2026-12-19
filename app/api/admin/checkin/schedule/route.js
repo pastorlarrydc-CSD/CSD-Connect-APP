@@ -120,7 +120,12 @@ export async function GET(req) {
 
     const now = new Date();
     const today = todayStr(now);
-    const { count: sentToday } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("status", ["sent", "bounced"]).gte("sent_at", startOfUtcDay(now).toISOString());
+    const COACH_ONLY = "to_field.is.null,to_field.neq.ad_email"; // everything except Ask-the-AD emails (those have their own lane)
+    const dayStart = startOfUtcDay(now).toISOString();
+    const { count: sentToday } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).or(COACH_ONLY).in("status", ["sent", "bounced"]).gte("sent_at", dayStart);
+    const { count: adSentToday } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("to_field", "ad_email").in("status", ["sent", "bounced"]).gte("sent_at", dayStart);
+    const { count: adBounced72 } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("to_field", "ad_email").eq("status", "bounced").gte("sent_at", new Date(now.getTime() - 72 * 3600 * 1000).toISOString());
+    const adLane = { sent_today: adSentToday || 0, cap: schedule.ad_cap, bounced_72h: adBounced72 || 0, paused: schedule.ad_cap > 0 && (adBounced72 || 0) >= schedule.ad_stop_bounces };
     const rampDays = (Array.isArray(state.ramp_days) ? state.ramp_days : []).filter((d) => d >= (schedule.ramp.from || "") && d < today).length;
     const capToday = baseCap(schedule, rampDays);
 
@@ -128,8 +133,8 @@ export async function GET(req) {
     const sinceMs = Math.max(now.getTime() - 72 * 3600 * 1000, state.cleared_at ? new Date(state.cleared_at).getTime() : 0);
     const since = new Date(sinceMs).toISOString();
     const ids = schedule.campaign_ids.length ? schedule.campaign_ids : [0];
-    const { count: sample } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", ids).in("status", ["sent", "bounced"]).gte("sent_at", since);
-    const { count: bouncedN } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", ids).eq("status", "bounced").gte("sent_at", since);
+    const { count: sample } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", ids).or(COACH_ONLY).in("status", ["sent", "bounced"]).gte("sent_at", since);
+    const { count: bouncedN } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", ids).or(COACH_ONLY).eq("status", "bounced").gte("sent_at", since);
     const lv = breakerLevel({ sample: sample || 0, bounced: bouncedN || 0 }, schedule.breaker);
     const tripped = Boolean(state.tripped_at && (!state.cleared_at || state.cleared_at < state.tripped_at));
     const breaker = { ...lv, tripped, tripped_at: state.tripped_at || null, tripped_rate: state.tripped_rate ?? null, tripped_sample: state.tripped_sample ?? null, tripped_bounced: state.tripped_bounced ?? null };
@@ -137,7 +142,7 @@ export async function GET(req) {
     const openNow = Object.keys(STATE_TZ).filter((st) => stateWindowOpen(st, schedule, now));
     const released = schedule.waves.length ? Array.from(releasedStates(schedule.waves, today).keys()) : [];
 
-    return NextResponse.json({ schedule, summary: describeSchedule(schedule), campaigns, sent_today: sentToday || 0, cap_today: capToday, ramp_days: rampDays, breaker, last_run: lastRow?.value || null, open_now: openNow, released, today });
+    return NextResponse.json({ schedule, summary: describeSchedule(schedule), campaigns, sent_today: sentToday || 0, ad_lane: adLane, cap_today: capToday, ramp_days: rampDays, breaker, last_run: lastRow?.value || null, open_now: openNow, released, today });
   } catch (err) {
     console.error("checkin schedule GET error", err);
     return NextResponse.json({ error: "Could not load the schedule." }, { status: 500 });
