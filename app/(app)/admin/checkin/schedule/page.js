@@ -328,6 +328,13 @@ export default function CheckinSchedulePage() {
             {data.schedule.ramp.on ? <span style={{ color: "#697386" }}> (ramp, day {n(data.ramp_days + 1)})</span> : null}
           </div>
         </div>
+        {data.ad_lane && data.schedule.ad_cap > 0 && (
+          <div style={{ fontSize: 12.5, marginTop: 8, paddingTop: 8, borderTop: "1px solid #eef0f3" }}>
+            <strong style={{ color: data.ad_lane.paused ? "#b42318" : "inherit" }}>AD emails today: {n(data.ad_lane.sent_today)} of {n(data.ad_lane.cap)}</strong>
+            {data.ad_lane.paused ? ` · PAUSED: ${n(data.ad_lane.bounced_72h)} AD emails bounced in the last 72 hours. Fix those addresses in the Bounce Desk; the lane restarts by itself as they age out.` : ""}
+            <span style={{ color: "#697386" }}> · Their own allowance, separate from the coaches' count above.</span>
+          </div>
+        )}
         <div style={{ fontSize: 12.5, marginTop: 8, paddingTop: 8, borderTop: "1px solid #eef0f3" }}>
           <strong style={{ color: levelColor }}>Bounce check: {br.sample ? `${n(br.bounced)} of ${n(br.sample)} recent emails bounced (${br.rate}%)` : "no recent sends yet"}</strong>
           {br.level === "slow" ? " · Over the slow-down level, so today's allowance is halved." : ""}
@@ -425,6 +432,23 @@ export default function CheckinSchedulePage() {
           )}
           <div style={hint}>Email services such as Resend start throttling or suspending senders whose bounce rate stays above about 4 to 5 percent, so a stop at 6 is already generous.</div>
         </div>
+
+        <div style={{ marginTop: 14 }}>
+          <strong>Emails to athletic directors (Ask the AD)</strong>
+          <div style={hint}>Tick the "AD handoff - Bounce Desk" campaign in step 7 and these go out on the same days and hours, in their own lane: they never use up the coaches' allowance above, and a bad batch of AD addresses can't stop the coaches' emails.</div>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
+            At most
+            <input type="number" min={0} max={100} value={sched.ad_cap} onChange={(e) => set({ ad_cap: Number(e.target.value) })} style={{ ...input, width: 70 }} aria-label="AD emails per day" />
+            AD emails a day (0 = never send them automatically). Pause this lane if
+            <input type="number" min={1} max={50} value={sched.ad_stop_bounces} onChange={(e) => set({ ad_stop_bounces: Number(e.target.value) })} style={{ ...input, width: 64 }} aria-label="AD bounces that pause the lane" />
+            of them bounce within 72 hours.
+          </div>
+          <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, margin: "8px 0 2px" }}>
+            <input type="checkbox" checked={sched.ad_auto_remind === true} onChange={(e) => set({ ad_auto_remind: e.target.checked })} />
+            Send ONE reminder automatically when an AD has not answered after 4 days
+          </label>
+          <div style={hint}>Each school gets at most one reminder. It is skipped if the AD answered, the school's details changed, or the AD asked not to be emailed. Reminders count toward the AD allowance above.</div>
+        </div>
       </div>
 
       <div className="card" style={card}>
@@ -472,7 +496,7 @@ export default function CheckinSchedulePage() {
         {data.campaigns.length === 0 && <div style={{ fontSize: 13 }}>No campaigns yet.</div>}
         {data.campaigns.map((c) => {
           const zones = Object.entries(c.by_zone).map(([z, k]) => `${z} ${k}`).join(", ");
-          const disabled = c.test_mode !== false || c.status === "done";
+          const disabled = c.test_mode !== false || (c.status === "done" && c.name !== "AD handoff - Bounce Desk"); // the AD campaign is marked done whenever its queue empties, and must stay tickable
           const wave = parsedWaves.waves.length && c.state_filter ? waveDateOf(c.state_filter) : null;
           const held = parsedWaves.waves.length > 0 && c.state_filter && !wave;
           return (
