@@ -372,7 +372,7 @@ export default function BounceDeskPage() {
           <select value={routeF} onChange={(e) => { setRouteF(e.target.value); if (e.target.value !== "all") setStage("open"); }}>
             <option value="all">All</option>
             <option value="none">No other way in ({n(data?.route_counts?.none)})</option>
-            <option value="nosocial">No X or Facebook looked up yet ({n(data?.route_counts?.nosocial)})</option>
+            <option value="nosocial">No X, Facebook or Instagram looked up yet ({n(data?.route_counts?.nosocial)})</option>
           </select>
         </div>
         <div className="field">
@@ -410,7 +410,7 @@ function Chip({ text, fg, bg }) {
 }
 
 // The other ways to reach this school besides the coach's email. Green = we have it; gray = we don't.
-// The X and Facebook chips open the profile in a new tab when we have the link.
+// The X, Facebook and Instagram chips open the profile in a new tab when we have the link.
 function RouteChips({ r }) {
   const rt = r.routes || {};
   const on = { fg: "#1e7145", bg: "#e6f0ea" };
@@ -427,8 +427,9 @@ function RouteChips({ r }) {
       {pill("cell", rt.cell)}
       {pill("office", rt.office)}
       {pill("X", rt.x, rt.x_url)}
-      {pill(/instagram\.com/i.test(rt.fb_url || "") ? "Instagram" : "Facebook", rt.fb, rt.fb_url)}
-      {r.social_not_available && !rt.x && !rt.fb && <span style={{ fontSize: 11, color: "#697386" }}>(checked: no social media found)</span>}
+      {pill("Facebook", rt.fb, rt.fb_url)}
+      {pill("Instagram", rt.ig, rt.ig_url)}
+      {r.social_not_available && !rt.x && !rt.fb && !rt.ig && <span style={{ fontSize: 11, color: "#697386" }}>(checked: no social media found)</span>}
       {rt.none && <span style={{ fontSize: 11, fontWeight: 700, color: "#b3261e" }}>No other way in</span>}
     </div>
   );
@@ -453,7 +454,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
         setForm({
           hc_first_name: r.vacant ? "" : j.school.hc_first_name, hc_last_name: r.vacant ? "" : j.school.hc_last_name, hc_cell: j.school.hc_cell, hc_office: j.school.hc_office,
           ad_name: j.school.ad_name, ad_email: r.field === "ad_email" ? "" : j.school.ad_email,
-          hc_twitter: j.school.hc_twitter || "", hc_facebook: j.school.hc_facebook || "", social_none: !!j.school.social_not_available,
+          hc_twitter: j.school.hc_twitter || "", hc_facebook: j.school.hc_facebook || "", hc_instagram: j.school.hc_instagram || "", social_none: !!j.school.social_not_available,
           email: r.stage === "open" ? "" : r.current_email,
         });
       })
@@ -499,8 +500,9 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
     let socialChanged = false;
     if (clean(form.hc_twitter) !== clean(s0.hc_twitter)) { fields.hc_twitter = form.hc_twitter; socialChanged = true; }
     if (clean(form.hc_facebook) !== clean(s0.hc_facebook)) { fields.hc_facebook = form.hc_facebook; socialChanged = true; }
+    if (clean(form.hc_instagram) !== clean(s0.hc_instagram)) { fields.hc_instagram = form.hc_instagram; socialChanged = true; }
     if (!!form.social_none !== !!s0.social_not_available) { fields.social_not_available = !!form.social_none; socialChanged = true; }
-    if (emailBlank && !adChanged && !socialChanged) return onError("Type or pick the new email address first, or use \"No working address\". To add only the athletic director or the coach's X or Facebook, fill those boxes in and save.");
+    if (emailBlank && !adChanged && !socialChanged) return onError("Type or pick the new email address first, or use \"No working address\". To add only the athletic director or the coach's X, Facebook or Instagram, fill those boxes in and save.");
     if (!emailBlank && r.stage === "open" && !r.vacant && clean(form.email).toLowerCase() === r.bounced_email) return onError("That is the same address that bounced. If you checked and it is correct, use \"This address is correct: keep it\".");
     setSaving(true);
     try {
@@ -542,7 +544,8 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
       hc_cell: p.hc_cell || f.hc_cell,
       hc_twitter: p.hc_twitter || f.hc_twitter,
       hc_facebook: p.hc_facebook || f.hc_facebook,
-      social_none: p.hc_twitter || p.hc_facebook ? false : f.social_none,
+      hc_instagram: p.hc_instagram || f.hc_instagram,
+      social_none: p.hc_twitter || p.hc_facebook || p.hc_instagram ? false : f.social_none,
     }));
     setHow("ad_reply");
   }
@@ -767,10 +770,11 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                   <label style={{ fontSize: 12 }}>AD name<input style={inp} value={form.ad_name} onChange={(e) => set("ad_name", e.target.value)} /></label>
                   {r.field !== "ad_email" && <label style={{ fontSize: 12 }}>AD email<input style={inp} value={form.ad_email} onChange={(e) => set("ad_email", e.target.value)} /></label>}
                   <label style={{ fontSize: 12 }}>Coach on X<input style={inp} value={form.hc_twitter} onChange={(e) => { set("hc_twitter", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="@CoachName or x.com/CoachName" /></label>
-                  <label style={{ fontSize: 12 }}>Facebook / Instagram<input style={inp} value={form.hc_facebook} onChange={(e) => { set("hc_facebook", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="facebook.com/PageName or instagram.com/name" /></label>
+                  <label style={{ fontSize: 12 }}>Facebook<input style={inp} value={form.hc_facebook} onChange={(e) => { set("hc_facebook", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="facebook.com/PageName" /></label>
+                  <label style={{ fontSize: 12 }}>Instagram<input style={inp} value={form.hc_instagram} onChange={(e) => { set("hc_instagram", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="@handle or instagram.com/name" /></label>
                 </div>
-                <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, marginTop: 8, color: clean(form.hc_twitter) || clean(form.hc_facebook) ? "#9aa3b2" : "#3c4658" }}>
-                  <input type="checkbox" checked={!!form.social_none} disabled={!!(clean(form.hc_twitter) || clean(form.hc_facebook))} onChange={(e) => set("social_none", e.target.checked)} />
+                <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, marginTop: 8, color: clean(form.hc_twitter) || clean(form.hc_facebook) || clean(form.hc_instagram) ? "#9aa3b2" : "#3c4658" }}>
+                  <input type="checkbox" checked={!!form.social_none} disabled={!!(clean(form.hc_twitter) || clean(form.hc_facebook) || clean(form.hc_instagram))} onChange={(e) => set("social_none", e.target.checked)} />
                   I looked and found no X, Facebook or Instagram for this coach (the school stops showing as "not looked up")
                 </label>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
