@@ -189,7 +189,7 @@ function BackupStrip({ school, onSave }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [d, setD] = useState({ ad_name: "", ad_email: "", hc_twitter: "", hc_facebook: "" });
+  const [d, setD] = useState({ ad_name: "", ad_email: "", hc_twitter: "", hc_facebook: "", hc_instagram: "" });
 
   const openForm = () => {
     setD({
@@ -197,6 +197,7 @@ function BackupStrip({ school, onSave }) {
       ad_email: school.ad_email || "",
       hc_twitter: school.hc_twitter || "",
       hc_facebook: school.hc_facebook || "",
+      hc_instagram: school.hc_instagram || "",
     });
     setErr("");
     setOpen(true);
@@ -239,12 +240,17 @@ function BackupStrip({ school, onSave }) {
           <span style={miss} onClick={openForm} title="Add the coach's X (Twitter)">+ X</span>
         )}
         {r.fb ? (
-          <a href={r.fb} target="_blank" rel="noopener noreferrer" style={have} title={r.fb}>{/instagram\.com/i.test(r.fb) ? "Instagram" : "Facebook"} ↗</a>
+          <a href={r.fb} target="_blank" rel="noopener noreferrer" style={have} title={r.fb}>Facebook ↗</a>
         ) : (
-          <span style={miss} onClick={openForm} title="Add a Facebook or Instagram page">+ Facebook / Instagram</span>
+          <span style={miss} onClick={openForm} title="Add the coach's Facebook page">+ Facebook</span>
+        )}
+        {r.ig ? (
+          <a href={r.ig} target="_blank" rel="noopener noreferrer" style={have} title={r.ig}>Instagram ↗</a>
+        ) : (
+          <span style={miss} onClick={openForm} title="Add the coach's Instagram">+ Instagram</span>
         )}
         {r.count === 0 && (
-          <span style={{ ...chip, color: "#b3261e", background: "#fdeeed", borderColor: "#f4c9c5" }} title="No AD email, cell, X or Facebook on file — the coach's email is the only way to reach this school.">
+          <span style={{ ...chip, color: "#b3261e", background: "#fdeeed", borderColor: "#f4c9c5" }} title="No AD email, cell, X, Facebook or Instagram on file — the coach's email is the only way to reach this school.">
             No backup route
           </span>
         )}
@@ -263,8 +269,10 @@ function BackupStrip({ school, onSave }) {
             <input style={input} value={d.ad_email} onChange={(e) => setD({ ...d, ad_email: e.target.value })} placeholder="name@school.org" />
             <label>Coach on X</label>
             <input style={input} value={d.hc_twitter} onChange={(e) => setD({ ...d, hc_twitter: e.target.value })} placeholder="@handle or x.com link" />
-            <label>Facebook / Instagram</label>
-            <input style={input} value={d.hc_facebook} onChange={(e) => setD({ ...d, hc_facebook: e.target.value })} placeholder="facebook.com/… or instagram.com/…" />
+            <label>Facebook</label>
+            <input style={input} value={d.hc_facebook} onChange={(e) => setD({ ...d, hc_facebook: e.target.value })} placeholder="facebook.com/…" />
+            <label>Instagram</label>
+            <input style={input} value={d.hc_instagram} onChange={(e) => setD({ ...d, hc_instagram: e.target.value })} placeholder="@handle or instagram.com/…" />
           </div>
           {err && <div style={{ color: "#b3261e", fontSize: 11.5, marginTop: 5 }}>{err}</div>}
           <div style={{ marginTop: 7, display: "flex", gap: 6, alignItems: "center" }}>
@@ -936,7 +944,7 @@ function NeedsReviewPageInner() {
     setEditErrors({});
   };
 
-  // Saves a school's backup contacts (AD name/email, coach's X, Facebook) through
+  // Saves a school's backup contacts (AD name/email, coach's X, Facebook, Instagram) through
   // POST /api/admin/needs-review. Updates the row in place; the school stays in
   // the queue with its flag untouched.
   const saveBackup = async (schoolId, fields) => {
@@ -1229,7 +1237,7 @@ function NeedsReviewPageInner() {
                   key={k}
                   className={`btn btn-sm ${reasonFilter === k ? "btn-gold" : ""}`}
                   onClick={() => setReasonFilter(k)}
-                  title={k === "no_backup" ? "Schools where the coach's email is the only way to reach them: no AD email, no cell, no X, no Facebook." : "Schools with an athletic director email on file that is not just the coach's own address."}
+                  title={k === "no_backup" ? "Schools where the coach's email is the only way to reach them: no AD email, no cell, no X, no Facebook, no Instagram." : "Schools with an athletic director email on file that is not just the coach's own address."}
                 >
                   {BACKUP_FILTERS[k].label} ({backupCounts[k]})
                 </button>
@@ -1625,7 +1633,7 @@ function NeedsReviewPageInner() {
                                 value={draft[f] || ""}
                                 onChange={(e) => updateDraft(s.id, f, e.target.value)}
                                 style={{ width: "100%", marginTop: 2, fontSize: 12.5 }}
-                                placeholder={f === "hc_twitter" ? "@handle or x.com link" : f === "hc_facebook" ? "facebook.com/…" : f === "ad_email" ? "name@school.org" : ""}
+                                placeholder={f === "hc_twitter" ? "@handle or x.com link" : f === "hc_facebook" ? "facebook.com/…" : f === "hc_instagram" ? "@handle or instagram.com/…" : f === "ad_email" ? "name@school.org" : ""}
                               />
                             </label>
                           ))}
