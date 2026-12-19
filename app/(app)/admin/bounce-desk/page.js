@@ -427,7 +427,7 @@ function RouteChips({ r }) {
       {pill("cell", rt.cell)}
       {pill("office", rt.office)}
       {pill("X", rt.x, rt.x_url)}
-      {pill("Facebook", rt.fb, rt.fb_url)}
+      {pill(/instagram\.com/i.test(rt.fb_url || "") ? "Instagram" : "Facebook", rt.fb, rt.fb_url)}
       {r.social_not_available && !rt.x && !rt.fb && <span style={{ fontSize: 11, color: "#697386" }}>(checked: no social media found)</span>}
       {rt.none && <span style={{ fontSize: 11, fontWeight: 700, color: "#b3261e" }}>No other way in</span>}
     </div>
@@ -767,11 +767,11 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                   <label style={{ fontSize: 12 }}>AD name<input style={inp} value={form.ad_name} onChange={(e) => set("ad_name", e.target.value)} /></label>
                   {r.field !== "ad_email" && <label style={{ fontSize: 12 }}>AD email<input style={inp} value={form.ad_email} onChange={(e) => set("ad_email", e.target.value)} /></label>}
                   <label style={{ fontSize: 12 }}>Coach on X<input style={inp} value={form.hc_twitter} onChange={(e) => { set("hc_twitter", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="@CoachName or x.com/CoachName" /></label>
-                  <label style={{ fontSize: 12 }}>Facebook<input style={inp} value={form.hc_facebook} onChange={(e) => { set("hc_facebook", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="facebook.com/PageName" /></label>
+                  <label style={{ fontSize: 12 }}>Facebook / Instagram<input style={inp} value={form.hc_facebook} onChange={(e) => { set("hc_facebook", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="facebook.com/PageName or instagram.com/name" /></label>
                 </div>
                 <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, marginTop: 8, color: clean(form.hc_twitter) || clean(form.hc_facebook) ? "#9aa3b2" : "#3c4658" }}>
                   <input type="checkbox" checked={!!form.social_none} disabled={!!(clean(form.hc_twitter) || clean(form.hc_facebook))} onChange={(e) => set("social_none", e.target.checked)} />
-                  I looked and found no X or Facebook for this coach (the school stops showing as "not looked up")
+                  I looked and found no X, Facebook or Instagram for this coach (the school stops showing as "not looked up")
                 </label>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
                   <label style={{ fontSize: 12 }}>
