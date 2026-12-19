@@ -26,6 +26,7 @@ import { NEEDS_REVIEW_CLEAR_FIELDS } from "@/lib/needsReview";
 import { assessCoachChange, emailFit } from "@/lib/coachEmailFit";
 import { EDIT_FIELDS, BACKUP_FIELDS, isValidEmail, priorLastFromNote, normalizeXUrl, normalizeFacebookUrl } from "@/lib/needsReviewEdit";
 import { findSharedWarnings } from "@/lib/sharedEmail";
+import { emailProblem } from "@/lib/emailCutOff";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
 const EDIT_SOURCE = "Needs-Review quick fix - edited by hand";
@@ -69,7 +70,7 @@ export async function POST(req) {
       const v = clean(fields[f]);
       if (v.length > 200) return NextResponse.json({ error: `${f} is too long.` }, { status: 400 });
       if (v && v !== clean(school[f])) {
-        if (f === "hc_email" && !isValidEmail(v)) return NextResponse.json({ error: `"${v}" doesn't look like an email address.` }, { status: 400 });
+        if (f === "hc_email" && !isValidEmail(v)) return NextResponse.json({ error: emailProblem(v) || `"${v}" doesn't look like an email address.` }, { status: 400 });
         update[f] = v;
         changes.push({ school_id: schoolId, field_name: f, old_value: school[f] || null, new_value: v, source: EDIT_SOURCE, changed_by: userData.user.id });
       }
@@ -83,7 +84,7 @@ export async function POST(req) {
       if (raw.length > 300) return NextResponse.json({ error: `${f} is too long.` }, { status: 400 });
       let v = raw;
       if (f === "ad_email") {
-        if (!isValidEmail(raw)) return NextResponse.json({ error: `AD email "${raw}" doesn't look like an email address.` }, { status: 400 });
+        if (!isValidEmail(raw)) return NextResponse.json({ error: emailProblem(raw) || `AD email "${raw}" doesn't look like an email address.` }, { status: 400 });
         const coachEmail = clean(update.hc_email !== undefined ? update.hc_email : school.hc_email).toLowerCase();
         if (coachEmail && raw.toLowerCase() === coachEmail) {
           return NextResponse.json({ error: "The AD email is the coach's own email. A backup should be the athletic director's separate address." }, { status: 400 });
@@ -93,7 +94,7 @@ export async function POST(req) {
         if (!v) return NextResponse.json({ error: `"${raw}" doesn't look like an X (Twitter) link or @handle.` }, { status: 400 });
       } else if (f === "hc_facebook") {
         v = normalizeFacebookUrl(raw);
-        if (!v) return NextResponse.json({ error: `"${raw}" doesn't look like a Facebook link.` }, { status: 400 });
+        if (!v) return NextResponse.json({ error: `"${raw}" doesn't look like a Facebook or Instagram link.` }, { status: 400 });
       }
       if (v !== clean(school[f])) {
         update[f] = v;
