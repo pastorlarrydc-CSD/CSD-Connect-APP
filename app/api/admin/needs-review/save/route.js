@@ -24,7 +24,7 @@ import { getSupabaseRouteClient } from "@/lib/supabase/routeClient";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { NEEDS_REVIEW_CLEAR_FIELDS } from "@/lib/needsReview";
 import { assessCoachChange, emailFit } from "@/lib/coachEmailFit";
-import { EDIT_FIELDS, BACKUP_FIELDS, isValidEmail, priorLastFromNote, normalizeXUrl, normalizeFacebookUrl } from "@/lib/needsReviewEdit";
+import { EDIT_FIELDS, BACKUP_FIELDS, isValidEmail, priorLastFromNote, normalizeXUrl, normalizeFacebookUrl, normalizeInstagramUrl, facebookLinkProblem, instagramLinkProblem } from "@/lib/needsReviewEdit";
 import { findSharedWarnings } from "@/lib/sharedEmail";
 import { emailProblem } from "@/lib/emailCutOff";
 
@@ -58,7 +58,7 @@ export async function POST(req) {
     const admin = getSupabaseAdminClient();
     const { data: school, error: fetchErr } = await admin
       .from("schools")
-      .select("id,name,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,ad_name,ad_email,hc_twitter,hc_facebook,needs_review,needs_review_note")
+      .select("id,name,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,ad_name,ad_email,hc_twitter,hc_facebook,hc_instagram,needs_review,needs_review_note")
       .eq("id", schoolId)
       .maybeSingle();
     if (fetchErr || !school) return NextResponse.json({ error: "School not found." }, { status: 404 });
@@ -94,7 +94,10 @@ export async function POST(req) {
         if (!v) return NextResponse.json({ error: `"${raw}" doesn't look like an X (Twitter) link or @handle.` }, { status: 400 });
       } else if (f === "hc_facebook") {
         v = normalizeFacebookUrl(raw);
-        if (!v) return NextResponse.json({ error: `"${raw}" doesn't look like a Facebook or Instagram link.` }, { status: 400 });
+        if (!v) return NextResponse.json({ error: facebookLinkProblem(raw) }, { status: 400 });
+      } else if (f === "hc_instagram") {
+        v = normalizeInstagramUrl(raw);
+        if (!v) return NextResponse.json({ error: instagramLinkProblem(raw) }, { status: 400 });
       }
       if (v !== clean(school[f])) {
         update[f] = v;
@@ -180,7 +183,7 @@ export async function POST(req) {
       changed: changes.map((c) => c.field_name),
       school: {
         hc_first_name: next.hc_first_name, hc_last_name: next.hc_last_name, hc_email: next.hc_email, hc_office: next.hc_office, hc_cell: next.hc_cell,
-        ad_name: next.ad_name || null, ad_email: next.ad_email || null, hc_twitter: next.hc_twitter || null, hc_facebook: next.hc_facebook || null,
+        ad_name: next.ad_name || null, ad_email: next.ad_email || null, hc_twitter: next.hc_twitter || null, hc_facebook: next.hc_facebook || null, hc_instagram: next.hc_instagram || null,
       },
     });
   } catch (err) {
