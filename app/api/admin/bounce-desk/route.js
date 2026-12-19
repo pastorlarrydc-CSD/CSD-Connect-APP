@@ -40,7 +40,7 @@ import { NEEDS_REVIEW_CLEAR_FIELDS } from "@/lib/needsReview";
 import { findSharedWarnings } from "@/lib/sharedEmail";
 import { emailKey, domainOf, isPersonalDomain } from "@/lib/bounceIntake";
 import { AD_ASK_CAMPAIGN, AD_ASK_SUBJECT, AD_REMIND_DAYS, AD_ASK_REPEAT_DAYS, adAskSnapshot, isAdAsk, isVacantCoach, isNoEmailCoach, makeToken, normEmail, validEmail } from "@/lib/checkin";
-import { normalizeXUrl, normalizeFacebookUrl, isValidEmail } from "@/lib/needsReviewEdit";
+import { normalizeXUrl, normalizeFacebookUrl, normalizeInstagramUrl, facebookLinkProblem, instagramLinkProblem, isValidEmail } from "@/lib/needsReviewEdit";
 import { emailProblem } from "@/lib/emailCutOff";
 import { decodeReason, patternInsight, rankCandidates, diagnoseAddress, searchLinks, validAddress, parseResendTime } from "@/lib/bounceDesk";
 
@@ -49,7 +49,7 @@ export const dynamic = "force-dynamic";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
 const SCHOOL_COLS =
-  "id,name,city,state,is_closed,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,ad_name,ad_email,needs_review,needs_review_note,athletics_url,website,hc_twitter,hc_facebook,social_not_available";
+  "id,name,city,state,is_closed,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,ad_name,ad_email,needs_review,needs_review_note,athletics_url,website,hc_twitter,hc_facebook,hc_instagram,social_not_available";
 const IN_CHUNK = 150;
 const MAX_ROWS = 600;
 const CHECKIN_SOURCE = "Coach check-in";
@@ -81,14 +81,16 @@ function reachRoutes(sc) {
   const ad = clean(sc.ad_email);
   const x = normalizeXUrl(sc.hc_twitter);
   const fb = normalizeFacebookUrl(sc.hc_facebook);
+  const ig = normalizeInstagramUrl(sc.hc_instagram);
   const has = {
     ad: !!ad && isValidEmail(ad) && ad.toLowerCase() !== hc,
     cell: !!clean(sc.hc_cell),
     office: !!clean(sc.hc_office),
     x: !!x,
     fb: !!fb,
+    ig: !!ig,
   };
-  return { ...has, x_url: x || "", fb_url: fb || "", none: !Object.values(has).some(Boolean) };
+  return { ...has, x_url: x || "", fb_url: fb || "", ig_url: ig || "", none: !Object.values(has).some(Boolean) };
 }
 
 async function authorize(req) {
@@ -272,7 +274,7 @@ async function loadList(admin, { source, state, stage, q, sort, ask, route }) {
       ad_name: sc.ad_name || "", ad_email: sc.ad_email || "",
       athletics_url: sc.athletics_url || "", website: sc.website || "",
       needs_review: !!sc.needs_review,
-      hc_twitter: sc.hc_twitter || "", hc_facebook: sc.hc_facebook || "", social_not_available: !!sc.social_not_available,
+      hc_twitter: sc.hc_twitter || "", hc_facebook: sc.hc_facebook || "", hc_instagram: sc.hc_instagram || "", social_not_available: !!sc.social_not_available,
       routes: reachRoutes(sc),
       ask: asks.get(sc.id) || null,
       current_email: current, domain: domainOf(r.bounced_email), stage: st,
@@ -310,12 +312,12 @@ async function loadList(admin, { source, state, stage, q, sort, ask, route }) {
   for (const r of out) {
     if (r.stage !== "open") continue;
     if (r.routes.none) routeCounts.none += 1;
-    if (!r.routes.x && !r.routes.fb && !r.social_not_available) routeCounts.nosocial += 1;
+    if (!r.routes.x && !r.routes.fb && !r.routes.ig && !r.social_not_available) routeCounts.nosocial += 1;
   }
 
   let view = out;
   if (route === "none") view = view.filter((r) => r.routes.none);
-  else if (route === "nosocial") view = view.filter((r) => !r.routes.x && !r.routes.fb && !r.social_not_available);
+  else if (route === "nosocial") view = view.filter((r) => !r.routes.x && !r.routes.fb && !r.routes.ig && !r.social_not_available);
   if (ask === "none") view = view.filter((r) => !r.ask || ["bounced", "failed", "skipped"].includes(r.ask.status));
   else if (ask === "queued") view = view.filter((r) => r.ask && (r.ask.status === "queued" || r.ask.status === "sending"));
   else if (ask === "waiting") view = view.filter((r) => r.ask && r.ask.status === "sent" && !(r.ask.answer && r.ask.answer.status === "pending"));
@@ -385,7 +387,7 @@ async function candidatesFor(admin, body) {
         id: school.id, name: school.name, city: school.city, state: school.state,
         hc_first_name: school.hc_first_name || "", hc_last_name: school.hc_last_name || "", hc_email: school.hc_email || "",
         hc_cell: school.hc_cell || "", hc_office: school.hc_office || "", ad_name: school.ad_name || "", ad_email: school.ad_email || "",
-        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", social_not_available: !!school.social_not_available,
+        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", social_not_available: !!school.social_not_available,
       },
       bounced: "",
       reason_meaning: 'The record says "Head Coach Unassigned", so there is no head football coach on file. Any email on the record may belong to a former coach.',
@@ -405,7 +407,7 @@ async function candidatesFor(admin, body) {
         id: school.id, name: school.name, city: school.city, state: school.state,
         hc_first_name: school.hc_first_name || "", hc_last_name: school.hc_last_name || "", hc_email: "",
         hc_cell: school.hc_cell || "", hc_office: school.hc_office || "", ad_name: school.ad_name || "", ad_email: school.ad_email || "",
-        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", social_not_available: !!school.social_not_available,
+        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", social_not_available: !!school.social_not_available,
       },
       bounced: "",
       reason_meaning: `We have ${[school.hc_first_name, school.hc_last_name].filter(Boolean).join(" ")} on file as head coach, but no email address for them. Nothing bounced; there is simply no address to send to.`,
@@ -482,7 +484,7 @@ async function candidatesFor(admin, body) {
       id: school.id, name: school.name, city: school.city, state: school.state,
       hc_first_name: school.hc_first_name || "", hc_last_name: school.hc_last_name || "", hc_email: school.hc_email || "",
       hc_cell: school.hc_cell || "", hc_office: school.hc_office || "", ad_name: school.ad_name || "", ad_email: school.ad_email || "",
-      hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", social_not_available: !!school.social_not_available,
+      hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", social_not_available: !!school.social_not_available,
     },
     bounced,
     reason_meaning: decodeReason(body.reason).meaning,
@@ -810,22 +812,27 @@ async function saveEdit(admin, user, body) {
   // Social media: the coach on X, Facebook, and the "looked, found none" box. Links are cleaned the same way
   // Needs Review cleans them. Saving a link also clears the "none found" box.
   const socialSource = `Bounce Desk - social media (${HOW_LABEL[how]})`;
-  for (const [f, norm, label] of [["hc_twitter", normalizeXUrl, "X"], ["hc_facebook", normalizeFacebookUrl, "Facebook or Instagram"]]) {
+  for (const [f, norm, problem] of [
+    ["hc_twitter", normalizeXUrl, (raw) => `"${raw}" doesn't look like an X handle or link (try @CoachName or x.com/CoachName).`],
+    ["hc_facebook", normalizeFacebookUrl, facebookLinkProblem],
+    ["hc_instagram", normalizeInstagramUrl, instagramLinkProblem],
+  ]) {
     if (!(f in fields)) continue;
     const raw = clean(fields[f]);
     const v = norm(raw);
-    if (v === null) throw Object.assign(new Error(`"${raw}" doesn't look like a ${label} ${f === "hc_twitter" ? "handle or link (try @CoachName or x.com/CoachName)" : "link (try facebook.com/PageName or instagram.com/name)"}.`), { status: 400 });
+    if (v === null) throw Object.assign(new Error(problem(raw)), { status: 400 });
     if (v === clean(school[f])) continue;
     update[f] = v || null;
     changes.push({ school_id: schoolId, field_name: f, old_value: school[f] || null, new_value: v || null, source: socialSource, changed_by: user.id });
   }
-  if ("social_not_available" in fields || update.hc_twitter || update.hc_facebook) {
+  if ("social_not_available" in fields || update.hc_twitter || update.hc_facebook || update.hc_instagram) {
     const finalX = "hc_twitter" in update ? update.hc_twitter : school.hc_twitter;
     const finalFb = "hc_facebook" in update ? update.hc_facebook : school.hc_facebook;
+    const finalIg = "hc_instagram" in update ? update.hc_instagram : school.hc_instagram;
     const wasNone = !!school.social_not_available;
     let wantNone = "social_not_available" in fields ? fields.social_not_available === true : wasNone;
-    if (finalX || finalFb) {
-      if ("social_not_available" in fields && fields.social_not_available === true && !update.hc_twitter && !update.hc_facebook) {
+    if (finalX || finalFb || finalIg) {
+      if ("social_not_available" in fields && fields.social_not_available === true && !update.hc_twitter && !update.hc_facebook && !update.hc_instagram) {
         throw Object.assign(new Error("This school already has a social link, so it can't also be marked \"no social media found\". Remove the link first."), { status: 400 });
       }
       wantNone = false;
