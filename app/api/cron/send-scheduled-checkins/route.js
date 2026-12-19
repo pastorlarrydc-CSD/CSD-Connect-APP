@@ -13,12 +13,16 @@
 //   5. sends up to the allowance, earlier waves first, personal mailboxes before school-district ones, using the
 //      same last-look checks as the manual Send button (unsubscribed or bounced addresses are skipped) and the
 //      same claim step so nothing can go out twice.
+//   6. "Ask the AD" emails (to_field "ad_email") run in their OWN lane: their own daily allowance (ad_cap), their own
+//      stop (ad_stop_bounces bounces in 72 hours pauses only that lane) and, when switched on, ONE automatic reminder
+//      after 4 days with no answer. They never use the coaches' allowance and never trip the coaches' bounce breaker.
 // The result of every run is saved in system_settings so the schedule page can show it.
 //
 // Same CRON_SECRET Bearer-header auth (plus ?secret= for a browser smoke test) as every other cron route.
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
-import { normEmail, buildEmail, sendViaResend } from "@/lib/checkin";
+import { normEmail, buildEmail, sendViaResend, makeToken, AD_ASK_CAMPAIGN, AD_REMIND_DAYS, AD_ASK_REPEAT_DAYS } from "@/lib/checkin";
+import { dueReminders } from "@/lib/adReminders";
 import { guardSend, GUARD_COLS } from "@/lib/sendGuard";
 import {
   SCHEDULE_KEY,
@@ -36,6 +40,7 @@ import {
   stateWindowOpen,
   startOfUtcDay,
   todayStr,
+  isAdLane,
 } from "@/lib/checkinSchedule";
 
 export const maxDuration = 60;
@@ -44,6 +49,7 @@ const SEND_GAP_MS = 600; // Resend's default limit is 2 requests per second
 const TIME_BUDGET_MS = 48000;
 const IN_CHUNK = 150;
 const BREAKER_WINDOW_HOURS = 72;
+const COACH_ONLY = "to_field.is.null,to_field.neq.ad_email"; // PostgREST filter: every send that is not an Ask-the-AD email
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function chunk(arr, n) {
   const out = [];
@@ -59,6 +65,46 @@ async function saveSetting(admin, key, value) {
   }
 }
 const saveLast = (admin, payload) => saveSetting(admin, SCHEDULE_LAST_KEY, { at: new Date().toISOString(), ...payload });
+
+// Queue the ONE reminder an Ask-the-AD email is due after the wait with no answer (rules in lib/adReminders.js). Returns how many were queued.
+async function queueDueReminders(admin, camp, limit, now) {
+  const asks = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await admin.from("checkin_sends").select("id,school_id,to_email,status,sent_at,created_at,responded_at,snapshot").eq("campaign_id", camp.id).eq("to_field", "ad_email").order("id", { ascending: true }).range(from, from + 999);
+    if (error) throw error;
+    asks.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  if (!asks.length) return 0;
+  const answered = new Set();
+  for (const part of chunk(asks.map((a) => a.id), IN_CHUNK)) {
+    const { data, error } = await admin.from("checkin_responses").select("send_id,kind,status").in("send_id", part);
+    if (error) throw error;
+    (data || []).forEach((r) => {
+      if (["update", "nofootball"].includes(r.kind) && r.status !== "dismissed") answered.add(r.send_id);
+    });
+  }
+  const schoolById = new Map();
+  for (const part of chunk(Array.from(new Set(asks.map((a) => a.school_id))), IN_CHUNK)) {
+    const { data, error } = await admin.from("schools").select(GUARD_COLS).in("id", part);
+    if (error) throw error;
+    (data || []).forEach((s) => schoolById.set(s.id, s));
+  }
+  const unsub = new Set();
+  for (const part of chunk(Array.from(new Set(asks.map((a) => normEmail(a.to_email)))), IN_CHUNK)) {
+    const { data, error } = await admin.from("email_unsubscribes").select("email").in("email", part);
+    if (error) throw error;
+    (data || []).forEach((u) => unsub.add(normEmail(u.email)));
+  }
+  const due = dueReminders({ asks, answeredSendIds: answered, schoolById, unsub, now: now.getTime(), remindDays: AD_REMIND_DAYS, repeatDays: AD_ASK_REPEAT_DAYS, limit });
+  if (!due.length) return 0;
+  const records = due.map((d) => ({ campaign_id: camp.id, school_id: d.school_id, token: makeToken(), to_email: d.to_email, to_field: "ad_email", snapshot: d.snapshot, status: "queued" }));
+  for (const part of chunk(records, 100)) {
+    const { error } = await admin.from("checkin_sends").insert(part);
+    if (error) throw error;
+  }
+  return records.length;
+}
 
 export async function GET(req) {
   const authHeader = req.headers.get("authorization") || "";
@@ -93,9 +139,9 @@ export async function GET(req) {
       }
       const sinceMs = Math.max(now.getTime() - BREAKER_WINDOW_HOURS * 3600 * 1000, state.cleared_at ? new Date(state.cleared_at).getTime() : 0);
       const since = new Date(sinceMs).toISOString();
-      const { count: sample, error: sErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", sched.campaign_ids).in("status", ["sent", "bounced"]).gte("sent_at", since);
+      const { count: sample, error: sErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", sched.campaign_ids).or(COACH_ONLY).in("status", ["sent", "bounced"]).gte("sent_at", since);
       if (sErr) throw sErr;
-      const { count: bouncedN, error: bErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", sched.campaign_ids).eq("status", "bounced").gte("sent_at", since);
+      const { count: bouncedN, error: bErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("campaign_id", sched.campaign_ids).or(COACH_ONLY).eq("status", "bounced").gte("sent_at", since);
       if (bErr) throw bErr;
       const lv = breakerLevel({ sample, bounced: bouncedN }, sched.breaker);
       level = lv.level;
@@ -109,18 +155,39 @@ export async function GET(req) {
     // ---- today's allowance
     let cap = baseCap(sched, rampDays.length);
     if (level === "slow") cap = slowedCap(cap);
-    const { count: sentToday, error: cErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).in("status", ["sent", "bounced"]).gte("sent_at", startOfUtcDay(now).toISOString());
+    const dayStart = startOfUtcDay(now).toISOString();
+    const { count: sentToday, error: cErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).or(COACH_ONLY).in("status", ["sent", "bounced"]).gte("sent_at", dayStart);
     if (cErr) throw cErr;
-    const room = capRemaining(cap, sentToday);
-    if (room <= 0) {
-      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `Today's allowance of ${cap} is used (${sentToday} sent so far today).${level === "slow" ? " Halved because bounces are above the slow-down level." : ""}`, cap, breaker: level });
+    // The AD lane: its own allowance, and its own stop when too many AD emails bounced lately.
+    const { count: adSentToday, error: aErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("to_field", "ad_email").in("status", ["sent", "bounced"]).gte("sent_at", dayStart);
+    if (aErr) throw aErr;
+    const adSince = new Date(now.getTime() - BREAKER_WINDOW_HOURS * 3600 * 1000).toISOString();
+    const { count: adBounced, error: abErr } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("to_field", "ad_email").eq("status", "bounced").gte("sent_at", adSince);
+    if (abErr) throw abErr;
+    const adPaused = sched.ad_cap > 0 && (adBounced || 0) >= sched.ad_stop_bounces;
+    const adNote = sched.ad_cap > 0 ? ` AD emails: ${adSentToday || 0} of ${sched.ad_cap} today${adPaused ? `, PAUSED (${adBounced} bounced in the last 72 hours)` : ""}.` : "";
+    const coachRoom = capRemaining(cap, sentToday);
+    const adRoom = adPaused ? 0 : capRemaining(sched.ad_cap, adSentToday);
+    if (coachRoom <= 0 && adRoom <= 0) {
+      await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `Today's allowance of ${cap} is used (${sentToday} sent so far today).${level === "slow" ? " Halved because bounces are above the slow-down level." : ""}${adNote}`, cap, breaker: level });
       return NextResponse.json({ sent: 0, note: "Today's allowance reached." });
     }
-    const runLimit = Math.min(room, perRunLimit(cap));
+    const runLimit = coachRoom > 0 ? Math.min(coachRoom, perRunLimit(cap)) : 0;
+    const adRunLimit = adRoom > 0 ? Math.min(adRoom, perRunLimit(sched.ad_cap)) : 0;
 
     // ---- campaigns that could send right now: ticked, real (not test mode), not paused/done, state released and its window open
     const { data: camps, error: kErr } = await admin.from("checkin_campaigns").select("*").in("id", sched.campaign_ids);
     if (kErr) throw kErr;
+    // One automatic reminder for Ask-the-AD emails nobody answered (only when switched on, and only for a real, unpaused AD campaign).
+    let remindersQueued = 0;
+    const adCamp = (camps || []).find((c) => c.name === AD_ASK_CAMPAIGN && c.test_mode === false && c.status !== "paused" && c.from_email && c.base_url);
+    if (sched.ad_auto_remind && adCamp && adRunLimit > 0) {
+      remindersQueued = await queueDueReminders(admin, adCamp, adRunLimit, now);
+      if (remindersQueued > 0 && adCamp.status === "done") {
+        await admin.from("checkin_campaigns").update({ status: "draft" }).eq("id", adCamp.id);
+        adCamp.status = "draft";
+      }
+    }
     const live = (camps || []).filter((c) => c.test_mode === false && c.status !== "paused" && c.status !== "done" && c.from_email && c.base_url);
     if (live.length === 0) {
       await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: "None of the ticked campaigns can send right now (test mode, paused, or finished)." });
@@ -145,7 +212,7 @@ export async function GET(req) {
       const { count: q } = await admin.from("checkin_sends").select("id", { count: "exact", head: true }).eq("campaign_id", c.id).eq("status", "queued");
       waiting += q || 0;
       if (!q) continue;
-      const need = Math.min(runLimit, q);
+      const need = Math.min(Math.max(runLimit, adRunLimit), q);
       const { data: personal, error: pErr } = await admin.from("checkin_sends").select("*").eq("campaign_id", c.id).eq("status", "queued").or(PERSONAL_OR_FILTER).order("id", { ascending: true }).limit(need);
       if (pErr) throw pErr;
       let got = personal || [];
@@ -175,7 +242,8 @@ export async function GET(req) {
       });
     }
 
-    const due = pickDue(pool, sched, now, runLimit);
+    // Coaches and AD emails are picked separately, each from its own allowance.
+    const due = pickDue(pool.filter((r) => !isAdLane(r)), sched, now, runLimit).concat(pickDue(pool.filter(isAdLane), sched, now, adRunLimit));
     if (due.length === 0) {
       await saveLast(admin, { sent: 0, failed: 0, skipped: 0, note: `No queued school is inside its send window and wave right now (${waiting} waiting).`, waiting, cap, breaker: level });
       return NextResponse.json({ sent: 0, waiting, note: "No school inside its window right now." });
@@ -238,6 +306,7 @@ export async function GET(req) {
 
     const started = Date.now();
     let sent = 0;
+    let sentAd = 0;
     let failed = 0;
     let stopped = null;
     const byState = {};
@@ -252,6 +321,7 @@ export async function GET(req) {
       const res = await sendViaResend({ apiKey, from: campaign.from_email, to: r.to_email, replyTo: campaign.reply_to || undefined, subject: msg.subject, html: msg.html, text: msg.text, headers: msg.headers });
       if (res.ok) {
         sent++;
+        if (isAdLane(r)) sentAd++;
         byState[r.state] = (byState[r.state] || 0) + 1;
         await admin.from("checkin_sends").update({ status: "sent", resend_message_id: res.id, sent_at: new Date().toISOString(), error: null }).eq("id", r.id);
       } else {
@@ -267,7 +337,7 @@ export async function GET(req) {
     }
 
     // The ramp grows on days that sent something.
-    if (sent > 0 && !(Array.isArray(state.ramp_days) && state.ramp_days.includes(today))) {
+    if (sent - sentAd > 0 && !(Array.isArray(state.ramp_days) && state.ramp_days.includes(today))) {
       const days = (Array.isArray(state.ramp_days) ? state.ramp_days : []).concat(today).slice(-60);
       await saveSetting(admin, SCHEDULE_STATE_KEY, { ...state, ramp_days: days });
     }
@@ -278,7 +348,7 @@ export async function GET(req) {
       if (!count) await admin.from("checkin_campaigns").update({ status: "done" }).eq("id", id);
     }
 
-    const note = stopped ? `Stopped: ${stopped}` : `Sent ${sent}${failed ? `, ${failed} failed` : ""}${skippedNow.length ? `, ${skippedNow.length} skipped (bounced, unsubscribed or changed)` : ""}.${level === "slow" ? " Allowance halved: bounces are above the slow-down level." : ""}`;
+    const note = stopped ? `Stopped: ${stopped}` : `Sent ${sent}${failed ? `, ${failed} failed` : ""}${skippedNow.length ? `, ${skippedNow.length} skipped (bounced, unsubscribed or changed)` : ""}.${sentAd ? ` ${sentAd} of them to athletic directors.` : ""}${remindersQueued ? ` ${remindersQueued} AD reminder${remindersQueued === 1 ? "" : "s"} queued.` : ""}${level === "slow" ? " Allowance halved: bounces are above the slow-down level." : ""}${adNote}`;
     await saveLast(admin, { sent, failed, skipped: skippedNow.length, by_state: byState, note, waiting: Math.max(waiting - sent, 0), cap, breaker: level });
     return NextResponse.json({ sent, failed, skipped: skippedNow.length, by_state: byState, stopped, breaker: level });
   } catch (err) {
