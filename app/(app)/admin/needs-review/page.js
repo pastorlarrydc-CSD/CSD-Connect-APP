@@ -239,9 +239,9 @@ function BackupStrip({ school, onSave }) {
           <span style={miss} onClick={openForm} title="Add the coach's X (Twitter)">+ X</span>
         )}
         {r.fb ? (
-          <a href={r.fb} target="_blank" rel="noopener noreferrer" style={have} title={r.fb}>Facebook ↗</a>
+          <a href={r.fb} target="_blank" rel="noopener noreferrer" style={have} title={r.fb}>{/instagram\.com/i.test(r.fb) ? "Instagram" : "Facebook"} ↗</a>
         ) : (
-          <span style={miss} onClick={openForm} title="Add a Facebook page">+ Facebook</span>
+          <span style={miss} onClick={openForm} title="Add a Facebook or Instagram page">+ Facebook / Instagram</span>
         )}
         {r.count === 0 && (
           <span style={{ ...chip, color: "#b3261e", background: "#fdeeed", borderColor: "#f4c9c5" }} title="No AD email, cell, X or Facebook on file — the coach's email is the only way to reach this school.">
@@ -263,8 +263,8 @@ function BackupStrip({ school, onSave }) {
             <input style={input} value={d.ad_email} onChange={(e) => setD({ ...d, ad_email: e.target.value })} placeholder="name@school.org" />
             <label>Coach on X</label>
             <input style={input} value={d.hc_twitter} onChange={(e) => setD({ ...d, hc_twitter: e.target.value })} placeholder="@handle or x.com link" />
-            <label>Facebook</label>
-            <input style={input} value={d.hc_facebook} onChange={(e) => setD({ ...d, hc_facebook: e.target.value })} placeholder="facebook.com/…" />
+            <label>Facebook / Instagram</label>
+            <input style={input} value={d.hc_facebook} onChange={(e) => setD({ ...d, hc_facebook: e.target.value })} placeholder="facebook.com/… or instagram.com/…" />
           </div>
           {err && <div style={{ color: "#b3261e", fontSize: 11.5, marginTop: 5 }}>{err}</div>}
           <div style={{ marginTop: 7, display: "flex", gap: 6, alignItems: "center" }}>
