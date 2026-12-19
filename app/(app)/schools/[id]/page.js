@@ -57,7 +57,7 @@ const SUGGESTION_STATUS_LABEL = { pending: "Pending review", approved: "Approved
 const CLAIM_STATUS_LABEL = { pending: "Pending review", approved: "Approved", rejected: "Not approved" };
 const EMPTY_COACH_FORM = { hc_first_name: "", hc_last_name: "", hc_email: "", hc_cell: "", hc_office: "", note: "" };
 const EMPTY_OWNER_FORM = { hc_first_name: "", hc_last_name: "", hc_email: "", hc_cell: "", hc_office: "", website: "", note: "" };
-const EMPTY_STAFF_FORM = { hc_first_name: "", hc_last_name: "", hc_email: "", hc_cell: "", hc_office: "", hc_twitter: "", hc_facebook: "", ad_name: "", ad_email: "" };
+const EMPTY_STAFF_FORM = { hc_first_name: "", hc_last_name: "", hc_email: "", hc_cell: "", hc_office: "", hc_twitter: "", hc_facebook: "", hc_instagram: "", ad_name: "", ad_email: "" };
 
 // Same 50-state list app/(app)/schools/new/page.js uses for its own State
 // dropdown -- duplicated here rather than imported since it's plain inline
@@ -94,7 +94,7 @@ const SCHOOL_INFO_FIELD_LABELS = {
 // right where you're already looking at the number, via
 // resolveCoachNameAt (lib/coachHistory.js) -- reconstructed from this same
 // history, not a separate stored snapshot.
-const CONTACT_HISTORY_FIELDS = ["hc_first_name", "hc_last_name", "hc_email", "hc_cell", "hc_office", "hc_twitter", "hc_facebook"];
+const CONTACT_HISTORY_FIELDS = ["hc_first_name", "hc_last_name", "hc_email", "hc_cell", "hc_office", "hc_twitter", "hc_facebook", "hc_instagram"];
 const CONTACT_HISTORY_LABELS = {
   hc_first_name: "First name",
   hc_last_name: "Last name",
@@ -103,6 +103,7 @@ const CONTACT_HISTORY_LABELS = {
   hc_office: "Office",
   hc_twitter: "Twitter / X",
   hc_facebook: "Facebook",
+  hc_instagram: "Instagram",
 };
 
 // Verification staff/sysadmin write directly to schools (schools_write RLS
@@ -116,6 +117,7 @@ const STAFF_EDIT_FIELDS = [
   ["hc_office", "Office"],
   ["hc_twitter", "Twitter / X"],
   ["hc_facebook", "Facebook"],
+  ["hc_instagram", "Instagram"],
   // Athletic Director -- a separate fallback contact from the head coach
   // above, captured by the same "Suggest Coach Info (AI)" lookup (see
   // lib/coachInfoLookup.js's SYSTEM_PROMPT) whenever an AD is identified,
@@ -1045,6 +1047,7 @@ export default function SchoolProfilePage() {
       hc_office: school.hc_office || "",
       hc_twitter: school.hc_twitter || "",
       hc_facebook: school.hc_facebook || "",
+      hc_instagram: school.hc_instagram || "",
       ad_name: school.ad_name || "",
       ad_email: school.ad_email || "",
     });
@@ -1257,6 +1260,10 @@ export default function SchoolProfilePage() {
         email: staffEditValues.hc_email || "",
       });
       if (!okToSave) return;
+      // Facebook and Instagram have their own boxes; a link in the wrong one is
+      // refused here so it never sits in the wrong column.
+      if (/instagram\.com|instagr\.am/i.test(staffEditValues.hc_facebook || "")) throw new Error("That Facebook box has an Instagram link. Put it in the Instagram box.");
+      if (/facebook\.com|fb\.com/i.test(staffEditValues.hc_instagram || "")) throw new Error("That Instagram box has a Facebook link. Put it in the Facebook box.");
       const isCoachChange = !!staffCoachChangeFrom;
       const changes = [];
       const nowIso = new Date().toISOString();
@@ -2047,6 +2054,8 @@ export default function SchoolProfilePage() {
               <div className="v">{school.hc_twitter || <span className="empty-state">not on file</span>}</div>
               <div className="k">Facebook</div>
               <div className="v">{school.hc_facebook || <span className="empty-state">not on file</span>}</div>
+              <div className="k">Instagram</div>
+              <div className="v">{school.hc_instagram || <span className="empty-state">not on file</span>}</div>
               {school.social_not_available && (
                 <>
                   <div className="k">Social Media</div>
