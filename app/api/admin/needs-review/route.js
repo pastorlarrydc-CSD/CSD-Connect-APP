@@ -31,6 +31,7 @@ import { getSupabaseRouteClient } from "@/lib/supabase/routeClient";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { compareSuggestion, isFreshAiCheck, AI_TRUSTED_MODE, summarizeEvidence } from "@/lib/needsReviewAi";
 import { BACKUP_FIELDS, isValidEmail, normalizeXUrl, normalizeFacebookUrl } from "@/lib/needsReviewEdit";
+import { emailProblem } from "@/lib/emailCutOff";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
 const PRIORITY_STATES = ["TX", "FL", "GA", "CA", "OH", "IN"];
@@ -246,7 +247,7 @@ export async function POST(req) {
       if (!raw) continue;
       if (raw.length > 300) return NextResponse.json({ error: `${f} is too long.` }, { status: 400 });
       if (f === "ad_email") {
-        if (!isValidEmail(raw)) return NextResponse.json({ error: `"${raw}" doesn't look like an email address.` }, { status: 400 });
+        if (!isValidEmail(raw)) return NextResponse.json({ error: emailProblem(raw) || `"${raw}" doesn't look like an email address.` }, { status: 400 });
         if (raw.toLowerCase() === cleanText(school.hc_email).toLowerCase()) {
           return NextResponse.json({ error: "That is the coach's own email. A backup should be the athletic director's separate address." }, { status: 400 });
         }
@@ -257,7 +258,7 @@ export async function POST(req) {
         wanted[f] = x;
       } else if (f === "hc_facebook") {
         const fb = normalizeFacebookUrl(raw);
-        if (!fb) return NextResponse.json({ error: `"${raw}" doesn't look like a Facebook link.` }, { status: 400 });
+        if (!fb) return NextResponse.json({ error: `"${raw}" doesn't look like a Facebook or Instagram link.` }, { status: 400 });
         wanted[f] = fb;
       } else {
         wanted[f] = raw;
