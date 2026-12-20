@@ -28,6 +28,7 @@ export default function Handoff({ token, data }) {
   const [cell, setCell] = useState("");
   const [xHandle, setXHandle] = useState("");
   const [fbLink, setFbLink] = useState("");
+  const [igLink, setIgLink] = useState("");
   const [noFootball, setNoFootball] = useState(false);
   const [name, setName] = useState("");
   const [note, setNote] = useState("");
@@ -68,6 +69,7 @@ export default function Handoff({ token, data }) {
       if (cell.trim()) proposed.hc_cell = cell.trim();
       if (xHandle.trim()) proposed.hc_twitter = xHandle.trim();
       if (fbLink.trim()) proposed.hc_facebook = fbLink.trim();
+      if (igLink.trim()) proposed.hc_instagram = igLink.trim();
     }
     setBusy(true);
     try {
@@ -199,11 +201,13 @@ export default function Handoff({ token, data }) {
             <label style={css.label}>{asCoach ? "Your cell phone (optional)" : "Coach's cell phone (optional)"}</label>
             <input style={css.input} value={cell} onChange={(e) => setCell(e.target.value)} inputMode="tel" maxLength={40} />
             <details style={{ margin: "12px 0 0" }}>
-              <summary style={{ fontSize: 13, color: "#1c3d6e", cursor: "pointer" }}>{asCoach ? "Optional: add your X or Facebook so college coaches can find you" : "Optional: add the coach's X or Facebook"}</summary>
+              <summary style={{ fontSize: 13, color: "#1c3d6e", cursor: "pointer" }}>{asCoach ? "Optional: add your X, Facebook or Instagram so college coaches can find you" : "Optional: add the coach's X, Facebook or Instagram"}</summary>
               <label style={css.label}>{asCoach ? "Your X (Twitter) handle" : "Coach's X (Twitter) handle"}</label>
               <input style={css.input} value={xHandle} onChange={(e) => setXHandle(e.target.value)} placeholder="@CoachName" autoCapitalize="none" maxLength={120} />
               <label style={css.label}>{asCoach ? "Your Facebook page or profile link" : "Coach's Facebook page or profile link"}</label>
               <input style={css.input} value={fbLink} onChange={(e) => setFbLink(e.target.value)} placeholder="facebook.com/..." inputMode="url" autoCapitalize="none" maxLength={300} />
+              <label style={css.label}>{asCoach ? "Your Instagram handle or link" : "Coach's Instagram handle or link"}</label>
+              <input style={css.input} value={igLink} onChange={(e) => setIgLink(e.target.value)} placeholder="@CoachName or instagram.com/..." autoCapitalize="none" maxLength={300} />
             </details>
           </div>
         )}
