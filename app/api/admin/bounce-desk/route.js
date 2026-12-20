@@ -40,7 +40,7 @@ import { NEEDS_REVIEW_CLEAR_FIELDS } from "@/lib/needsReview";
 import { findSharedWarnings } from "@/lib/sharedEmail";
 import { emailKey, domainOf, isPersonalDomain } from "@/lib/bounceIntake";
 import { AD_ASK_CAMPAIGN, AD_ASK_SUBJECT, AD_REMIND_DAYS, AD_ASK_REPEAT_DAYS, adAskSnapshot, isAdAsk, isVacantCoach, isNoEmailCoach, makeToken, normEmail, validEmail } from "@/lib/checkin";
-import { normalizeXUrl, normalizeFacebookUrl, normalizeInstagramUrl, facebookLinkProblem, instagramLinkProblem, isValidEmail } from "@/lib/needsReviewEdit";
+import { normalizeXUrl, normalizeFacebookUrl, normalizeInstagramUrl, normalizeHudlUrl, facebookLinkProblem, instagramLinkProblem, hudlLinkProblem, isValidEmail } from "@/lib/needsReviewEdit";
 import { emailProblem } from "@/lib/emailCutOff";
 import { decodeReason, patternInsight, rankCandidates, diagnoseAddress, searchLinks, validAddress, parseResendTime } from "@/lib/bounceDesk";
 
@@ -49,7 +49,7 @@ export const dynamic = "force-dynamic";
 
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
 const SCHOOL_COLS =
-  "id,name,city,state,is_closed,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,ad_name,ad_email,needs_review,needs_review_note,athletics_url,website,hc_twitter,hc_facebook,hc_instagram,social_not_available";
+  "id,name,city,state,is_closed,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,ad_name,ad_email,needs_review,needs_review_note,athletics_url,website,hc_twitter,hc_facebook,hc_instagram,hudl_team_url,social_not_available";
 const IN_CHUNK = 150;
 const MAX_ROWS = 600;
 const CHECKIN_SOURCE = "Coach check-in";
@@ -274,7 +274,7 @@ async function loadList(admin, { source, state, stage, q, sort, ask, route }) {
       ad_name: sc.ad_name || "", ad_email: sc.ad_email || "",
       athletics_url: sc.athletics_url || "", website: sc.website || "",
       needs_review: !!sc.needs_review,
-      hc_twitter: sc.hc_twitter || "", hc_facebook: sc.hc_facebook || "", hc_instagram: sc.hc_instagram || "", social_not_available: !!sc.social_not_available,
+      hc_twitter: sc.hc_twitter || "", hc_facebook: sc.hc_facebook || "", hc_instagram: sc.hc_instagram || "", hudl_team_url: sc.hudl_team_url || "", social_not_available: !!sc.social_not_available,
       routes: reachRoutes(sc),
       ask: asks.get(sc.id) || null,
       current_email: current, domain: domainOf(r.bounced_email), stage: st,
@@ -387,7 +387,7 @@ async function candidatesFor(admin, body) {
         id: school.id, name: school.name, city: school.city, state: school.state,
         hc_first_name: school.hc_first_name || "", hc_last_name: school.hc_last_name || "", hc_email: school.hc_email || "",
         hc_cell: school.hc_cell || "", hc_office: school.hc_office || "", ad_name: school.ad_name || "", ad_email: school.ad_email || "",
-        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", social_not_available: !!school.social_not_available,
+        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", hudl_team_url: school.hudl_team_url || "", social_not_available: !!school.social_not_available,
       },
       bounced: "",
       reason_meaning: 'The record says "Head Coach Unassigned", so there is no head football coach on file. Any email on the record may belong to a former coach.',
@@ -407,7 +407,7 @@ async function candidatesFor(admin, body) {
         id: school.id, name: school.name, city: school.city, state: school.state,
         hc_first_name: school.hc_first_name || "", hc_last_name: school.hc_last_name || "", hc_email: "",
         hc_cell: school.hc_cell || "", hc_office: school.hc_office || "", ad_name: school.ad_name || "", ad_email: school.ad_email || "",
-        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", social_not_available: !!school.social_not_available,
+        hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", hudl_team_url: school.hudl_team_url || "", social_not_available: !!school.social_not_available,
       },
       bounced: "",
       reason_meaning: `We have ${[school.hc_first_name, school.hc_last_name].filter(Boolean).join(" ")} on file as head coach, but no email address for them. Nothing bounced; there is simply no address to send to.`,
@@ -484,7 +484,7 @@ async function candidatesFor(admin, body) {
       id: school.id, name: school.name, city: school.city, state: school.state,
       hc_first_name: school.hc_first_name || "", hc_last_name: school.hc_last_name || "", hc_email: school.hc_email || "",
       hc_cell: school.hc_cell || "", hc_office: school.hc_office || "", ad_name: school.ad_name || "", ad_email: school.ad_email || "",
-      hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", social_not_available: !!school.social_not_available,
+      hc_twitter: school.hc_twitter || "", hc_facebook: school.hc_facebook || "", hc_instagram: school.hc_instagram || "", hudl_team_url: school.hudl_team_url || "", social_not_available: !!school.social_not_available,
     },
     bounced,
     reason_meaning: decodeReason(body.reason).meaning,
@@ -816,6 +816,8 @@ async function saveEdit(admin, user, body) {
     ["hc_twitter", normalizeXUrl, (raw) => `"${raw}" doesn't look like an X handle or link (try @CoachName or x.com/CoachName).`],
     ["hc_facebook", normalizeFacebookUrl, facebookLinkProblem],
     ["hc_instagram", normalizeInstagramUrl, instagramLinkProblem],
+    // The team's Hudl page. Saved the same way, but it is not a way to reach the coach, so it never touches the "no social media" box.
+    ["hudl_team_url", normalizeHudlUrl, hudlLinkProblem],
   ]) {
     if (!(f in fields)) continue;
     const raw = clean(fields[f]);
