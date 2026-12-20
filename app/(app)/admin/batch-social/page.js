@@ -47,7 +47,7 @@ const FETCH_CONCURRENCY = 8; // matches the weekly automated cron's own concurre
 const APPLY_CONCURRENCY = 5; // applying is just a DB write, no web fetch/AI call, so higher concurrency than FETCH_CONCURRENCY is safe -- matches batch-athletics/batch-coach-info
 
 const ITEM_SELECT =
-  "id,batch_run_id,school_id,fetch_status,suggestion,suggestion_error,review_status,school:schools(id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_twitter,hc_facebook,verification_status,last_verified_at,needs_review)";
+  "id,batch_run_id,school_id,fetch_status,suggestion,suggestion_error,review_status,school:schools(id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_twitter,hc_facebook,hc_instagram,verification_status,last_verified_at,needs_review)";
 
 async function runWithConcurrency(items, limit, worker) {
   let next = 0;
@@ -372,7 +372,7 @@ function BatchSocialPageInner() {
   // otherwise whatever's already on file, so Cancel always has something
   // real to fall back to.
   const [editingId, setEditingId] = useState(() => readStoredQuickFix()?.itemId ?? null);
-  const [editDraft, setEditDraft] = useState(() => readStoredQuickFix()?.draft || { hc_twitter: "", hc_facebook: "" });
+  const [editDraft, setEditDraft] = useState(() => readStoredQuickFix()?.draft || { hc_twitter: "", hc_facebook: "", hc_instagram: "" });
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState("");
 
@@ -401,6 +401,7 @@ function BatchSocialPageInner() {
     return {
       hc_twitter: sug.twitter_url || s.hc_twitter || "",
       hc_facebook: sug.facebook_url || s.hc_facebook || "",
+      hc_instagram: sug.instagram_url || s.hc_instagram || "",
     };
   }
 
@@ -439,6 +440,9 @@ function BatchSocialPageInner() {
       const changes = [];
       const newTwitter = (editDraft.hc_twitter || "").trim();
       const newFacebook = (editDraft.hc_facebook || "").trim();
+      const newInstagram = (editDraft.hc_instagram || "").trim();
+      if (/instagram\.com|instagr\.am/i.test(newFacebook)) throw new Error("The Facebook box has an Instagram link. Put it in the Instagram box.");
+      if (/facebook\.com|fb\.com/i.test(newInstagram)) throw new Error("The Instagram box has a Facebook link. Put it in the Facebook box.");
       if (newTwitter && newTwitter !== (s.hc_twitter || "")) {
         update.hc_twitter = newTwitter;
         changes.push({ school_id: s.id, field_name: "hc_twitter", old_value: s.hc_twitter || null, new_value: newTwitter, source: "Batch AI lookup (reviewed, hand-corrected)", changed_by: user.id });
@@ -446,6 +450,10 @@ function BatchSocialPageInner() {
       if (newFacebook && newFacebook !== (s.hc_facebook || "")) {
         update.hc_facebook = newFacebook;
         changes.push({ school_id: s.id, field_name: "hc_facebook", old_value: s.hc_facebook || null, new_value: newFacebook, source: "Batch AI lookup (reviewed, hand-corrected)", changed_by: user.id });
+      }
+      if (newInstagram && newInstagram !== (s.hc_instagram || "")) {
+        update.hc_instagram = newInstagram;
+        changes.push({ school_id: s.id, field_name: "hc_instagram", old_value: s.hc_instagram || null, new_value: newInstagram, source: "Batch AI lookup (reviewed, hand-corrected)", changed_by: user.id });
       }
       const sawChange = Object.keys(update).length > 0;
       if (sawChange) {
@@ -479,7 +487,7 @@ function BatchSocialPageInner() {
   // Reverts a Quick Fix save back to exactly what was on file before it --
   // see Batch Coach-Info's identical action for the full reasoning. Social's
   // saveEdit never touches verification_status itself, so Undo doesn't
-  // either -- only hc_twitter/hc_facebook are restored.
+  // either -- only hc_twitter/hc_facebook/hc_instagram are restored.
   async function undoQuickFixSave() {
     if (!undoToast) return;
     const { itemId, previousSchool, previousReviewStatus } = undoToast;
@@ -488,7 +496,7 @@ function BatchSocialPageInner() {
       const current = items.find((i) => i.id === itemId)?.school || {};
       const restore = {};
       const changes = [];
-      ["hc_twitter", "hc_facebook"].forEach((f) => {
+      ["hc_twitter", "hc_facebook", "hc_instagram"].forEach((f) => {
         const priorVal = previousSchool[f] || null;
         const curVal = current[f] || null;
         if (priorVal !== curVal) {
@@ -539,13 +547,13 @@ function BatchSocialPageInner() {
   const pendingFetchCount = items.filter((i) => i.fetch_status === "pending").length;
   const noContentCount = items.filter((i) => i.fetch_status === "no_content").length;
   const suggestedItems = viewItems.filter((i) => i.suggestion);
-  const matchedItems = suggestedItems.filter((i) => i.suggestion.twitter_url || i.suggestion.facebook_url);
+  const matchedItems = suggestedItems.filter((i) => i.suggestion.twitter_url || i.suggestion.facebook_url || i.suggestion.instagram_url);
   // Pending-only on both -- once confirmed via confirmNoDataAvailable,
   // review_status moves to "confirmed_no_data" but the underlying suggestion
   // shape (no urls / an error) doesn't change, so without this check a
   // confirmed row would keep showing up in the "Confirm no data available"
   // section forever.
-  const noMatchItems = suggestedItems.filter((i) => !i.suggestion.twitter_url && !i.suggestion.facebook_url && !i.suggestion_error && i.review_status === "pending");
+  const noMatchItems = suggestedItems.filter((i) => !i.suggestion.twitter_url && !i.suggestion.facebook_url && !i.suggestion.instagram_url && !i.suggestion_error && i.review_status === "pending");
   // Was `suggestedItems.filter(...)` -- required a suggestion object to
   // exist at all, which meant an outright API-level failure (Anthropic
   // reported the request itself as errored/expired rather than returning
@@ -638,7 +646,7 @@ function BatchSocialPageInner() {
     if (!q) return true;
     const s = item.school;
     const sug = item.suggestion;
-    const haystack = [s?.name, s?.city, s?.hc_first_name, s?.hc_last_name, s?.hc_twitter, s?.hc_facebook, sug?.twitter_url, sug?.facebook_url]
+    const haystack = [s?.name, s?.city, s?.hc_first_name, s?.hc_last_name, s?.hc_twitter, s?.hc_facebook, s?.hc_instagram, sug?.twitter_url, sug?.facebook_url, sug?.instagram_url]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
@@ -1275,7 +1283,7 @@ function BatchSocialPageInner() {
   async function applySuggestionCore(item) {
     const s = item.school;
     const sug = item.suggestion;
-    if (!s || !sug || (!sug.twitter_url && !sug.facebook_url)) return { ok: false, error: "Missing school or suggestion." };
+    if (!s || !sug || (!sug.twitter_url && !sug.facebook_url && !sug.instagram_url)) return { ok: false, error: "Missing school or suggestion." };
     try {
       const update = {};
       const changes = [];
@@ -1286,6 +1294,10 @@ function BatchSocialPageInner() {
       if (sug.facebook_url && sug.facebook_url !== (s.hc_facebook || "")) {
         update.hc_facebook = sug.facebook_url;
         changes.push({ school_id: s.id, field_name: "hc_facebook", old_value: s.hc_facebook || null, new_value: sug.facebook_url, source: `Batch AI lookup (${sug.confidence} confidence, reviewed)`, changed_by: user.id });
+      }
+      if (sug.instagram_url && sug.instagram_url !== (s.hc_instagram || "")) {
+        update.hc_instagram = sug.instagram_url;
+        changes.push({ school_id: s.id, field_name: "hc_instagram", old_value: s.hc_instagram || null, new_value: sug.instagram_url, source: `Batch AI lookup (${sug.confidence} confidence, reviewed)`, changed_by: user.id });
       }
       if (Object.keys(update).length > 0) {
         const { error: updateErr } = await supabase.from("schools").update(update).eq("id", s.id);
@@ -1476,6 +1488,7 @@ function BatchSocialPageInner() {
       const logRows = [
         { school_id: s.id, field_name: "hc_twitter", old_value: s.hc_twitter || null, new_value: s.hc_twitter || null, source: "Batch Social review -- confirmed no data available", changed_by: user.id },
         { school_id: s.id, field_name: "hc_facebook", old_value: s.hc_facebook || null, new_value: s.hc_facebook || null, source: "Batch Social review -- confirmed no data available", changed_by: user.id },
+        { school_id: s.id, field_name: "hc_instagram", old_value: s.hc_instagram || null, new_value: s.hc_instagram || null, source: "Batch Social review -- confirmed no data available", changed_by: user.id },
       ];
       if (!wasNotAvailable) {
         logRows.push({
@@ -1545,6 +1558,8 @@ function BatchSocialPageInner() {
         "suggested_twitter",
         "current_facebook",
         "suggested_facebook",
+        "current_instagram",
+        "suggested_instagram",
         "confidence",
         "coach_status",
         "reasoning",
@@ -1563,6 +1578,8 @@ function BatchSocialPageInner() {
           sug.twitter_url || "",
           s.hc_facebook || "",
           sug.facebook_url || "",
+          s.hc_instagram || "",
+          sug.instagram_url || "",
           sug.confidence || "",
           coachTrust(s, bounceMap[s.id]).label.replace(/^[^A-Za-z]+/, ""),
           sug.reasoning || "",
@@ -2189,6 +2206,19 @@ function BatchSocialPageInner() {
                                 <span style={{ color: "#9aa1ab" }}>(blank)</span>
                               )}
                             </div>
+                            <div>
+                              <strong>Instagram:</strong>{" "}
+                              {sug.instagram_url ? (
+                                <>
+                                  <SocialLink url={sug.instagram_url} />
+                                  {s.hc_instagram && s.hc_instagram !== sug.instagram_url ? <span style={{ color: "#9aa1ab" }}> (was: {s.hc_instagram})</span> : null}
+                                </>
+                              ) : s.hc_instagram ? (
+                                <SocialLink url={s.hc_instagram} />
+                              ) : (
+                                <span style={{ color: "#9aa1ab" }}>(blank)</span>
+                              )}
+                            </div>
                             <div style={{ marginTop: 3 }}>
                               <a href={coachSearchUrl(s)} target="_blank" rel="noopener noreferrer" style={{ color: "#5b7fb5", fontSize: 11.5, textDecoration: "underline" }} title="Search Google for this coach at this school">
                                 Search Google for this coach ↗
@@ -2269,6 +2299,15 @@ function BatchSocialPageInner() {
                                     onChange={(e) => updateDraftField("hc_facebook", e.target.value)}
                                     style={{ width: "100%", marginTop: 2, fontSize: 12.5 }}
                                     placeholder={s.hc_facebook || ""}
+                                  />
+                                </label>
+                                <label style={{ fontSize: 11.5, color: "#697386" }}>
+                                  Instagram
+                                  <input
+                                    value={editDraft.hc_instagram || ""}
+                                    onChange={(e) => updateDraftField("hc_instagram", e.target.value)}
+                                    style={{ width: "100%", marginTop: 2, fontSize: 12.5 }}
+                                    placeholder={s.hc_instagram || ""}
                                   />
                                 </label>
                               </div>
