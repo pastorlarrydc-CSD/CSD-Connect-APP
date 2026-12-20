@@ -89,7 +89,7 @@ export async function GET(req) {
     // manual tool's own candidate query (see app/(app)/admin/batch-social).
     const { data: rawCandidates, error: candErr } = await supabase
       .from("schools")
-      .select("id,name,city,state,classification,hc_first_name,hc_last_name,hc_twitter,hc_facebook")
+      .select("id,name,city,state,classification,hc_first_name,hc_last_name,hc_twitter,hc_facebook,hc_instagram")
       .not("hc_first_name", "is", null)
       .neq("hc_first_name", "")
       .not("hc_last_name", "is", null)
@@ -168,15 +168,20 @@ export async function GET(req) {
           // button and the manual batch tool's fetch-item route.
           const twitterQuery = `(site:x.com OR site:twitter.com) "${fullName}" ${school.name} ${school.city || ""} ${school.state || ""}`;
           const facebookQuery = `site:facebook.com "${fullName}" ${school.name} ${school.city || ""} ${school.state || ""}`;
-          const [twitterResults, facebookResults] = await Promise.all([searchWeb(twitterQuery, serperKey), searchWeb(facebookQuery, serperKey)]);
+          const instagramQuery = `site:instagram.com "${fullName}" ${school.name} ${school.city || ""} ${school.state || ""}`;
+          const [twitterResults, facebookResults, instagramResults] = await Promise.all([
+            searchWeb(twitterQuery, serperKey),
+            searchWeb(facebookQuery, serperKey),
+            searchWeb(instagramQuery, serperKey),
+          ]);
 
-          if (twitterResults.length === 0 && facebookResults.length === 0) {
+          if (twitterResults.length === 0 && facebookResults.length === 0 && instagramResults.length === 0) {
             await supabase.from("social_batch_items").update({ fetch_status: "no_content" }).eq("id", item.id);
             fetchedNoContent++;
             continue;
           }
 
-          const sourceText = buildSocialSourceText({ school, twitterResults, facebookResults });
+          const sourceText = buildSocialSourceText({ school, twitterResults, facebookResults, instagramResults });
           await supabase.from("social_batch_items").update({ fetch_status: "ready", source_text: sourceText, source_label: "web search" }).eq("id", item.id);
           fetchedReady++;
         } catch (err) {
