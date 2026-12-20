@@ -412,7 +412,7 @@ export default function SchoolProfilePage() {
   const [aiSuggestInfo, setAiSuggestInfo] = useState(null);
   const [discoveringSocial, setDiscoveringSocial] = useState(false);
   const [discoverSocialError, setDiscoverSocialError] = useState("");
-  const [socialSuggestions, setSocialSuggestions] = useState({ twitter: [], facebook: [] });
+  const [socialSuggestions, setSocialSuggestions] = useState({ twitter: [], facebook: [], instagram: [] });
 
   // "Mark Verified" -- confirm-with-no-changes, same as its counterpart on
   // the Data Quality Review page. Doesn't touch confidence_score directly;
@@ -1055,7 +1055,7 @@ export default function SchoolProfilePage() {
     setAiSuggestError("");
     setAiSuggestInfo(null);
     setDiscoverSocialError("");
-    setSocialSuggestions({ twitter: [], facebook: [] });
+    setSocialSuggestions({ twitter: [], facebook: [], instagram: [] });
     setStaffEditing(true);
   }
 
@@ -1126,7 +1126,7 @@ export default function SchoolProfilePage() {
   async function discoverSocial() {
     setDiscoveringSocial(true);
     setDiscoverSocialError("");
-    setSocialSuggestions({ twitter: [], facebook: [] });
+    setSocialSuggestions({ twitter: [], facebook: [], instagram: [] });
     try {
       const {
         data: { session },
@@ -1138,8 +1138,8 @@ export default function SchoolProfilePage() {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Could not search for social media.");
-      setSocialSuggestions({ twitter: json.twitter || [], facebook: json.facebook || [] });
-      if (!json.twitter?.length && !json.facebook?.length) setDiscoverSocialError("Nothing turned up for either platform. Try searching directly and paste the link in.");
+      setSocialSuggestions({ twitter: json.twitter || [], facebook: json.facebook || [], instagram: json.instagram || [] });
+      if (!json.twitter?.length && !json.facebook?.length && !json.instagram?.length) setDiscoverSocialError("Nothing turned up on X, Facebook or Instagram. Try searching directly and paste the link in.");
     } catch (err) {
       setDiscoverSocialError(err.message || "Could not search for social media.");
     } finally {
@@ -1149,7 +1149,7 @@ export default function SchoolProfilePage() {
 
   function pickSocialSuggestion(field, link) {
     setStaffEditValues((prev) => ({ ...prev, [field]: link }));
-    setSocialSuggestions((prev) => ({ ...prev, [field === "hc_twitter" ? "twitter" : "facebook"]: [] }));
+    setSocialSuggestions((prev) => ({ ...prev, [field === "hc_twitter" ? "twitter" : field === "hc_instagram" ? "instagram" : "facebook"]: [] }));
   }
 
   // Shared by saveStaffEdit AND markVerified below -- the Dead Email
@@ -2173,7 +2173,7 @@ export default function SchoolProfilePage() {
                     {discoveringSocial ? "Searching…" : "Find Social Media"}
                   </button>
                   {discoverSocialError && <div style={{ fontSize: 12, color: "#b3261e", marginTop: 6 }}>{discoverSocialError}</div>}
-                  {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0) && (
+                  {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0 || socialSuggestions.instagram.length > 0) && (
                     <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 10 }}>
                       {socialSuggestions.twitter.length > 0 && (
                         <div>
@@ -2204,6 +2204,24 @@ export default function SchoolProfilePage() {
                                 className="btn btn-sm"
                                 style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }}
                                 onClick={() => pickSocialSuggestion("hc_facebook", sugg.link)}
+                              >
+                                {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {socialSuggestions.instagram.length > 0 && (
+                        <div>
+                          <div style={{ fontSize: 11, fontWeight: 600, color: "#697386", marginBottom: 4 }}>INSTAGRAM RESULTS</div>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                            {socialSuggestions.instagram.map((sugg) => (
+                              <button
+                                type="button"
+                                key={sugg.link}
+                                className="btn btn-sm"
+                                style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }}
+                                onClick={() => pickSocialSuggestion("hc_instagram", sugg.link)}
                               >
                                 {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
                               </button>
