@@ -133,7 +133,7 @@ export async function GET(req) {
     const pullCandidates = (applyStateScope) => {
       let q = supabase
         .from("schools")
-        .select("id,name,city,state,athletics_url,website,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,ad_name,ad_email")
+        .select("id,name,city,state,athletics_url,website,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,hc_instagram,ad_name,ad_email")
         .not("hc_first_name", "is", null)
         .neq("hc_first_name", "")
         .not("hc_last_name", "is", null)
