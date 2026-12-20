@@ -183,10 +183,10 @@ const TOOLS = [
     itemsTable: "social_batch_items",
     buildSuggestion: (parsed) => normalizeSocialSuggestion(parsed),
     notAvailableField: "social_not_available",
-    confirmFields: ["hc_twitter", "hc_facebook"],
+    confirmFields: ["hc_twitter", "hc_facebook", "hc_instagram"],
     autoConfirmSource: "Batch Social auto-collect -- confirmed no data available (unattended)",
     label: "Social Media",
-    criteria: "Coach name on file, missing Twitter/X or Facebook",
+    criteria: "Coach name on file, missing Twitter/X or Facebook (Instagram is searched too)",
     href: "/admin/batch-social",
   },
 ];
