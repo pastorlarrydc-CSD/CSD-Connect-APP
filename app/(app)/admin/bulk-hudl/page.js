@@ -14,9 +14,11 @@ import { useAuth } from "@/lib/auth-context";
 // Apply, and Apply only fills a Hudl box that is still empty.
 //
 // A Hudl link is a bonus: saving one never marks a school verified and never touches a review flag.
-const BATCH_SIZES = [10, 25, 50, 100];
+const BATCH_SIZES = [10, 25, 50, 100, 250, 500, 1000];
 const DEFAULT_BATCH_SIZE = 25;
-const SEARCH_CONCURRENCY = 3;
+const SEARCH_CONCURRENCY = 5;
+// A big batch can hold hundreds of school cards; show them a page at a time so the browser stays quick.
+const PAGE_OF_CARDS = 150;
 const SOURCE_LABEL = "Hudl bulk discovery (reviewed)";
 
 async function runWithConcurrency(items, limit, worker) {
@@ -62,6 +64,8 @@ export default function BulkHudlPage() {
   const [applyResult, setApplyResult] = useState(null); // {saved, skipped}
   const [sessionApplied, setSessionApplied] = useState(0);
   const [hideApplied, setHideApplied] = useState(true);
+  const [onlyWithMatches, setOnlyWithMatches] = useState(true);
+  const [cardLimit, setCardLimit] = useState(PAGE_OF_CARDS);
 
   const stateValue = stateFilter.trim().toUpperCase();
 
@@ -93,6 +97,7 @@ export default function BulkHudlPage() {
     setAppliedIds(new Set());
     setApplyResult(null);
     setApplyError("");
+    setCardLimit(PAGE_OF_CARDS);
     try {
       const start = fromTop ? 0 : cursorId;
       let q = supabase
@@ -138,7 +143,8 @@ export default function BulkHudlPage() {
   }
 
   async function runSearch() {
-    const toSearch = batch.filter((s) => !appliedIds.has(s.id));
+    // Schools that were already searched successfully are skipped, so clicking again only retries the ones that failed or were not reached.
+    const toSearch = batch.filter((s) => !appliedIds.has(s.id) && results[s.id]?.status !== "done");
     if (!toSearch.length) return;
     setSearching(true);
     setSearchedCount(0);
@@ -175,10 +181,17 @@ export default function BulkHudlPage() {
     setApplying(true);
     setApplyError("");
     setApplyResult(null);
+    const changes = [];
+    const doneIds = [];
+    let skipped = 0;
+    // The change log is written in small groups as we go, so a dropped connection part-way through a big batch never leaves saved links without log rows.
+    async function flushLog() {
+      if (!changes.length) return;
+      const group = changes.splice(0, changes.length);
+      const { error: logError } = await supabase.from("school_change_log").insert(group);
+      if (logError) throw logError;
+    }
     try {
-      const changes = [];
-      const doneIds = [];
-      let skipped = 0;
       for (let i = 0; i < selectedToApply.length; i++) {
         const s = selectedToApply[i];
         setApplyStatus(`Applying ${i + 1} of ${selectedToApply.length}…`);
@@ -197,18 +210,23 @@ export default function BulkHudlPage() {
         }
         doneIds.push(s.id);
         changes.push({ school_id: s.id, field_name: "hudl_team_url", old_value: null, new_value: link, source: SOURCE_LABEL, changed_by: user.id });
+        if (changes.length >= 50) await flushLog();
       }
-      if (changes.length) {
-        const { error: logError } = await supabase.from("school_change_log").insert(changes);
-        if (logError) throw logError;
-      }
-      setAppliedIds((prev) => new Set([...prev, ...doneIds]));
+      await flushLog();
       setApplyResult({ saved: doneIds.length, skipped });
-      setSessionApplied((n) => n + doneIds.length);
-      setMissingCount((prev) => (prev != null ? Math.max(0, prev - doneIds.length) : prev));
     } catch (err) {
-      setApplyError(err.message || "Could not apply these updates.");
+      try {
+        await flushLog();
+      } catch (_) {
+        // The original error below is the one to show.
+      }
+      setApplyError(`${err.message || "Could not apply these updates."}${doneIds.length ? ` ${doneIds.length} link${doneIds.length === 1 ? " was" : "s were"} saved before it stopped; click Apply again to finish the rest.` : ""}`);
     } finally {
+      if (doneIds.length) {
+        setAppliedIds((prev) => new Set([...prev, ...doneIds]));
+        setSessionApplied((n) => n + doneIds.length);
+        setMissingCount((prev) => (prev != null ? Math.max(0, prev - doneIds.length) : prev));
+      }
       setApplying(false);
       setApplyStatus("");
     }
@@ -246,7 +264,11 @@ export default function BulkHudlPage() {
 
   const hasSearchedAny = Object.keys(results).length > 0;
   const allApplied = batch.length > 0 && batch.every((s) => appliedIds.has(s.id));
-  const visibleBatch = hideApplied ? batch.filter((s) => !appliedIds.has(s.id)) : batch;
+  const afterSaved = hideApplied ? batch.filter((s) => !appliedIds.has(s.id)) : batch;
+  // Once searched, schools where nothing was found are tucked away by default; they need no action.
+  const matchFiltered = onlyWithMatches ? afterSaved.filter((s) => !(results[s.id]?.status === "done" && !results[s.id].candidates.length)) : afterSaved;
+  const hiddenNoMatchCount = afterSaved.length - matchFiltered.length;
+  const visibleBatch = matchFiltered.slice(0, cardLimit);
   const appliedInBatchCount = batch.filter((s) => appliedIds.has(s.id)).length;
 
   return (
@@ -330,11 +352,15 @@ export default function BulkHudlPage() {
                 <input type="checkbox" checked={hideApplied} onChange={(e) => setHideApplied(e.target.checked)} />
                 Hide saved
               </label>
+              <label style={{ fontSize: 12.5, display: "flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" checked={onlyWithMatches} onChange={(e) => setOnlyWithMatches(e.target.checked)} />
+                Hide "nothing found"
+              </label>
               <button className="btn btn-sm" onClick={exportBatchCsv}>
                 Export to CSV
               </button>
               <button className="btn btn-sm" onClick={runSearch} disabled={searching || loadingBatch || allApplied}>
-                {searching ? `Searching ${searchedCount} of ${searchTotal}…` : hasSearchedAny ? "Search Again" : `Search This Batch (${batch.length} schools)`}
+                {searching ? `Searching ${searchedCount} of ${searchTotal}…` : hasSearchedAny ? "Retry Unfinished" : `Search This Batch (${batch.length} schools)`}
               </button>
             </div>
           </div>
@@ -356,6 +382,11 @@ export default function BulkHudlPage() {
             </div>
           )}
 
+          {hiddenNoMatchCount > 0 && (
+            <div style={{ fontSize: 11.5, color: "#9aa1ab", marginBottom: 8 }}>
+              {hiddenNoMatchCount} school{hiddenNoMatchCount === 1 ? "" : "s"} with nothing found hidden.
+            </div>
+          )}
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {visibleBatch.length === 0 && <div className="empty-state">Every school in this batch has been saved. Load the next batch above, or uncheck "Hide saved" to see them.</div>}
             {visibleBatch.map((s) => {
@@ -418,6 +449,15 @@ export default function BulkHudlPage() {
               );
             })}
           </div>
+
+          {matchFiltered.length > visibleBatch.length && (
+            <div style={{ marginTop: 12 }}>
+              <button className="btn btn-sm" onClick={() => setCardLimit((n) => n + PAGE_OF_CARDS)}>
+                Show {Math.min(PAGE_OF_CARDS, matchFiltered.length - visibleBatch.length)} more of {matchFiltered.length - visibleBatch.length} not shown
+              </button>
+              <span style={{ fontSize: 11.5, color: "#9aa1ab", marginLeft: 8 }}>Picking all high-confidence matches and Apply cover the whole batch, shown or not.</span>
+            </div>
+          )}
 
           {applyError && (
             <div className="notice danger" style={{ marginTop: 12 }}>
