@@ -55,7 +55,7 @@ const EDIT_ALL_CAP = 40;
 // lookup alongside them (see lib/coachInfoLookup.js's SYSTEM_PROMPT).
 // Included here so they show up in the changed-fields diff below and get
 // written on Apply exactly like every other suggested field.
-const SUGGESTION_FIELDS = ["hc_first_name", "hc_last_name", "hc_email", "hc_office", "hc_cell", "hc_twitter", "hc_facebook", "ad_name", "ad_email"];
+const SUGGESTION_FIELDS = ["hc_first_name", "hc_last_name", "hc_email", "hc_office", "hc_cell", "hc_twitter", "hc_facebook", "hc_instagram", "ad_name", "ad_email"];
 const FIELD_LABELS = {
   hc_first_name: "First name",
   hc_last_name: "Last name",
@@ -64,12 +64,13 @@ const FIELD_LABELS = {
   hc_cell: "Cell",
   hc_twitter: "Twitter / X",
   hc_facebook: "Facebook",
+  hc_instagram: "Instagram",
   ad_name: "Athletic Director",
   ad_email: "AD email",
 };
 
 const ITEM_SELECT =
-  "id,batch_run_id,school_id,fetch_status,suggestion,suggestion_error,review_status,school:schools(id,name,city,state,addr1,addr2,zip,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,ad_name,ad_email,athletics_url,website,verification_status,last_verified_at,needs_review)";
+  "id,batch_run_id,school_id,fetch_status,suggestion,suggestion_error,review_status,school:schools(id,name,city,state,addr1,addr2,zip,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,hc_instagram,ad_name,ad_email,athletics_url,website,verification_status,last_verified_at,needs_review)";
 
 async function runWithConcurrency(items, limit, worker) {
   let next = 0;
@@ -671,12 +672,30 @@ function BatchCoachInfoPageInner() {
     return SUGGESTION_FIELDS.some((f) => (draft[f] || "").trim() !== (base[f] || "").trim());
   }
 
+  // A typed Instagram link that landed in the Facebook box (or a Facebook link in the Instagram box) is moved to its own
+  // box instead of being saved in the wrong place. Only moves when the right box is empty.
+  function fixSocialSlots(f) {
+    const out = { ...f };
+    const isIg = (v) => /instagram\.com|instagr\.am/i.test(v || "");
+    const isFb = (v) => /facebook\.com|fb\.com/i.test(v || "");
+    if (isIg(out.hc_facebook)) {
+      if (!out.hc_instagram) out.hc_instagram = out.hc_facebook;
+      delete out.hc_facebook;
+    }
+    if (isFb(out.hc_instagram)) {
+      if (!out.hc_facebook) out.hc_facebook = out.hc_instagram;
+      delete out.hc_instagram;
+    }
+    return out;
+  }
+
   function effectiveFieldsFromDraft(draft) {
-    const effectiveFields = {};
+    let effectiveFields = {};
     SUGGESTION_FIELDS.forEach((f) => {
       const v = ((draft || {})[f] || "").trim();
       if (v) effectiveFields[f] = v;
     });
+    effectiveFields = fixSocialSlots(effectiveFields);
     if (draft && draft.__clearEmail) effectiveFields.__clearEmail = true;
     return effectiveFields;
   }
@@ -903,11 +922,13 @@ function BatchCoachInfoPageInner() {
       s?.hc_email,
       s?.hc_twitter,
       s?.hc_facebook,
+      s?.hc_instagram,
       sug?.hc_first_name,
       sug?.hc_last_name,
       sug?.hc_email,
       sug?.hc_twitter,
       sug?.hc_facebook,
+      sug?.hc_instagram,
     ]
       .filter(Boolean)
       .join(" ")
@@ -1660,7 +1681,7 @@ function BatchCoachInfoPageInner() {
       const v = (row[`suggested_${f}`] || "").toString().trim();
       if (v) out[f] = v;
     });
-    return out;
+    return fixSocialSlots(out);
   }
 
   // The CSV-upload counterpart to applySuggestionCore above -- same two
@@ -2870,6 +2891,11 @@ function BatchCoachInfoPageInner() {
                                   <div style={{ color: "#5b7fb5" }}>Facebook: {s.hc_facebook}</div>
                                 ) : (
                                   <div style={{ color: "#9aa1ab", fontStyle: "italic" }}>No Facebook on file</div>
+                                )}
+                                {s.hc_instagram ? (
+                                  <div style={{ color: "#5b7fb5" }}>Instagram: {s.hc_instagram}</div>
+                                ) : (
+                                  <div style={{ color: "#9aa1ab", fontStyle: "italic" }}>No Instagram on file</div>
                                 )}
                               </div>
                             </td>
