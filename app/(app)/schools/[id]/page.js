@@ -1307,6 +1307,21 @@ export default function SchoolProfilePage() {
           changed_by: user.id,
         });
       }
+      // A Hudl link is a bonus, never a verification. If the Hudl link is the only thing that changed, save just the link and
+      // leave the verified status, the review flags and the bounce checks exactly as they were.
+      const hudlOnly = changes.length > 0 && changes.every((c) => c.field_name === "hudl_team_url");
+      if (hudlOnly) {
+        const { error: hudlErr } = await supabase.from("schools").update({ hudl_team_url: update.hudl_team_url }).eq("id", id);
+        if (hudlErr) throw hudlErr;
+        const { error: hudlLogErr } = await supabase
+          .from("school_change_log")
+          .insert(changes.map((c) => ({ ...c, source: "School profile (Hudl link only, not a verification)" })));
+        if (hudlLogErr) throw hudlLogErr;
+        setStaffEditing(false);
+        setStaffCoachChangeFrom(null);
+        load();
+        return;
+      }
       // Dead Email Recovery tie-in -- see findConfirmableBounce above.
       const oldHcEmail = school.hc_email || null;
       const effectiveNewHcEmail = Object.prototype.hasOwnProperty.call(update, "hc_email") ? update.hc_email : oldHcEmail;
@@ -2067,14 +2082,15 @@ export default function SchoolProfilePage() {
               <div className="v">{school.hc_facebook || <span className="empty-state">not on file</span>}</div>
               <div className="k">Instagram</div>
               <div className="v">{school.hc_instagram || <span className="empty-state">not on file</span>}</div>
-              <div className="k">Hudl team page</div>
-              <div className="v">
-                {school.hudl_team_url ? (
-                  <a href={school.hudl_team_url} target="_blank" rel="noopener noreferrer">{school.hudl_team_url}</a>
-                ) : (
-                  <span className="empty-state">not on file</span>
-                )}
-              </div>
+              {/* Shown only when a link is saved, so a school without one never looks like it is missing data. */}
+              {school.hudl_team_url && (
+                <>
+                  <div className="k">Hudl team page</div>
+                  <div className="v">
+                    <a href={school.hudl_team_url} target="_blank" rel="noopener noreferrer">{school.hudl_team_url}</a>
+                  </div>
+                </>
+              )}
               {school.social_not_available && (
                 <>
                   <div className="k">Social Media</div>
