@@ -33,7 +33,7 @@ import { isBlank } from "@/lib/dataQuality";
 const REVIEWER_ROLES = ["verifier", "sysadmin"];
 
 const SCHOOL_COLUMNS =
-  "id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,athletics_url,maxpreps_url,hc_twitter,hc_facebook,hc_instagram,ad_name,ad_email,social_not_available,athletics_not_available,maxpreps_not_available,verification_status,last_verified_at,needs_review";
+  "id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,athletics_url,maxpreps_url,hc_twitter,hc_facebook,hc_instagram,hudl_team_url,ad_name,ad_email,social_not_available,athletics_not_available,maxpreps_not_available,verification_status,last_verified_at,needs_review";
 
 // PostgREST caps a plain .select() at (typically) 1000 rows per request --
 // with ~9,000+ schools matching this filter across all 50+ states, a
@@ -81,6 +81,7 @@ function toExportRow(s) {
     coach_twitter: s.hc_twitter || "",
     coach_facebook: s.hc_facebook || "",
     coach_instagram: s.hc_instagram || "",
+    hudl_team_url: s.hudl_team_url || "",
     ad_name: s.ad_name || "",
     ad_email: s.ad_email || "",
     needs_coach_name: !hasName && !verified,
