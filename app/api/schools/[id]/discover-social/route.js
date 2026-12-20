@@ -104,13 +104,14 @@ export async function POST(req, { params }) {
 
     // Best-effort per platform -- one platform's search failing shouldn't
     // sink the other. If BOTH fail, that failure is surfaced below.
-    const [twitterResult, facebookResult] = await Promise.all([search(twitterQuery), search(facebookQuery)]);
+    const instagramQuery = `site:instagram.com "${fullName}" ${school.name} ${school.city || ""} ${school.state || ""}`;
+    const [twitterResult, facebookResult, instagramResult] = await Promise.all([search(twitterQuery), search(facebookQuery), search(instagramQuery)]);
 
-    if (twitterResult.error && facebookResult.error) {
+    if (twitterResult.error && facebookResult.error && instagramResult.error) {
       return NextResponse.json({ error: twitterResult.error }, { status: 502 });
     }
 
-    return NextResponse.json({ twitter: twitterResult.candidates, facebook: facebookResult.candidates });
+    return NextResponse.json({ twitter: twitterResult.candidates, facebook: facebookResult.candidates, instagram: instagramResult.candidates });
   } catch (err) {
     console.error("social discovery error", err);
     return NextResponse.json({ error: "Could not search for social media. Please try again." }, { status: 500 });
