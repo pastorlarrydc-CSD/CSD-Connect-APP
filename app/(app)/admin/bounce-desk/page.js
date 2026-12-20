@@ -656,6 +656,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                         {answered.proposed?.hc_cell ? ` · cell ${answered.proposed.hc_cell}` : ""}
                         {answered.proposed?.hc_twitter ? ` · X ${answered.proposed.hc_twitter.replace(/^https?:\/\/(www\.)?x\.com\//, "@")}` : ""}
                         {answered.proposed?.hc_facebook ? " · Facebook link included" : ""}
+                        {answered.proposed?.hc_instagram ? " · Instagram link included" : ""}
                       </div>
                       {answered.note && <div style={{ color: "#3c4658" }}>"{answered.note}"</div>}
                       <button type="button" className="btn btn-sm btn-primary" style={{ marginTop: 6 }} onClick={useAnswer}>Use their answer (then Save below)</button>
@@ -720,23 +721,23 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                     <a key={l.label} className="btn btn-sm" href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a>
                   ))}
                   {r.field === "hc_email" && (
-                    <button type="button" className="btn btn-sm btn-primary" onClick={findOnSite} disabled={siteBusy}>{siteBusy ? "Reading the school's pages..." : "Read the school's staff pages for me (email, X and Facebook)"}</button>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={findOnSite} disabled={siteBusy}>{siteBusy ? "Reading the school's pages..." : "Read the school's staff pages for me (email, X, Facebook and Instagram)"}</button>
                   )}
                 </div>
                 {site && (
                   <div style={{ marginTop: 8, fontSize: 13 }}>
-                    {(site.social?.x?.length > 0 || site.social?.facebook?.length > 0) && (
+                    {(site.social?.x?.length > 0 || site.social?.facebook?.length > 0 || site.social?.instagram?.length > 0) && (
                       <div style={{ marginBottom: 8 }}>
-                        <div style={{ fontWeight: 700, marginBottom: 2 }}>X and Facebook it found <span style={{ fontWeight: 500, color: "#697386" }}>(suggestions only: open each one to check it is really {site.coach || "the coach"})</span></div>
-                        {[...(site.social.x || []), ...(site.social.facebook || [])].map((c) => (
+                        <div style={{ fontWeight: 700, marginBottom: 2 }}>X, Facebook and Instagram it found <span style={{ fontWeight: 500, color: "#697386" }}>(suggestions only: open each one to check it is really {site.coach || "the coach"})</span></div>
+                        {[...(site.social.x || []), ...(site.social.facebook || []), ...(site.social.instagram || [])].map((c) => (
                           <div key={c.url} style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 0", flexWrap: "wrap" }}>
-                            <Chip text={c.platform === "x" ? "X" : "Facebook"} fg="#3c4658" bg="#eef0f3" />
+                            <Chip text={c.platform === "x" ? "X" : c.platform === "instagram" ? "Instagram" : "Facebook"} fg="#3c4658" bg="#eef0f3" />
                             <a href={c.url} target="_blank" rel="noopener noreferrer" style={{ fontWeight: 700, wordBreak: "break-all" }}>{c.url.replace(/^https?:\/\/(www\.)?/, "")}</a>
                             {c.name_match && <Chip text="coach's name appears" fg="#1e7145" bg="#e6f0ea" />}
                             {c.school_match && <Chip text="school's name appears" fg="#1e7145" bg="#e6f0ea" />}
                             {!c.name_match && <Chip text="coach's name not seen: could be the school's page" fg="#8a6a12" bg="#fdf0d5" />}
                             <span style={{ fontSize: 12, color: "#697386", flex: "1 1 200px" }}>{c.title ? `${c.title}` : c.snippet}</span>
-                            <button type="button" className="btn btn-sm" onClick={() => { set(c.platform === "x" ? "hc_twitter" : "hc_facebook", c.url); set("social_none", false); }}>Use this</button>
+                            <button type="button" className="btn btn-sm" onClick={() => { set(c.platform === "x" ? "hc_twitter" : c.platform === "instagram" ? "hc_instagram" : "hc_facebook", c.url); set("social_none", false); }}>Use this</button>
                           </div>
                         ))}
                       </div>
