@@ -161,6 +161,7 @@ const EDIT_FIELDS = [
   ["hc_office", "Office"],
   ["hc_twitter", "Twitter / X handle"],
   ["hc_facebook", "Facebook page/profile"],
+  ["hc_instagram", "Instagram"],
   ["maxpreps_url", "MaxPreps URL"],
   ["athletics_url", "Athletics URL"],
 ];
@@ -534,7 +535,7 @@ export default function DataQualityPage() {
   const [aiSuggestInfo, setAiSuggestInfo] = useState(null); // {confidence, source, notes}
   const [discoveringSocial, setDiscoveringSocial] = useState(false);
   const [discoverSocialError, setDiscoverSocialError] = useState("");
-  const [socialSuggestions, setSocialSuggestions] = useState({ twitter: [], facebook: [] });
+  const [socialSuggestions, setSocialSuggestions] = useState({ twitter: [], facebook: [], instagram: [] });
 
   // Lets a reviewer bookmark a school to revisit later -- an uncertain AI
   // suggestion, a social link that might belong to the wrong person,
@@ -872,7 +873,7 @@ export default function DataQualityPage() {
     setLoadingFlags(true);
     const { data } = await supabase
       .from("school_flags")
-      .select("*, schools(id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,needs_review,needs_review_note,needs_review_marked_at,maxpreps_url,athletics_url,website,verification_status,confidence_score), colleges:flagged_by_college_id(name)")
+      .select("*, schools(id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,hc_instagram,needs_review,needs_review_note,needs_review_marked_at,maxpreps_url,athletics_url,website,verification_status,confidence_score), colleges:flagged_by_college_id(name)")
       .eq("status", "pending")
       .order("created_at", { ascending: true });
     setFlaggedQueue(data || []);
@@ -1399,7 +1400,7 @@ export default function DataQualityPage() {
     const cutoff = new Date(Date.now() - RECHECK_CUTOFF_DAYS * 24 * 60 * 60 * 1000).toISOString();
     const { data } = await supabase
       .from("schools")
-      .select("id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,needs_review,needs_review_note,needs_review_marked_at,maxpreps_url,athletics_url,website,verification_status,confidence_score,last_verified_at")
+      .select("id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,hc_instagram,needs_review,needs_review_note,needs_review_marked_at,maxpreps_url,athletics_url,website,verification_status,confidence_score,last_verified_at")
       .eq("verification_status", "verified")
       .lt("last_verified_at", cutoff)
       .order("last_verified_at", { ascending: true })
@@ -1505,7 +1506,7 @@ export default function DataQualityPage() {
     setLoadingReviewMarked(true);
     const { data } = await supabase
       .from("schools")
-      .select("id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,maxpreps_url,athletics_url,website,verification_status,confidence_score,needs_review_note,needs_review_marked_at")
+      .select("id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,hc_instagram,maxpreps_url,athletics_url,website,verification_status,confidence_score,needs_review_note,needs_review_marked_at")
       .eq("needs_review", true)
       .order("needs_review_marked_at", { ascending: false })
       .limit(RECHECK_LIMIT);
@@ -1647,7 +1648,7 @@ export default function DataQualityPage() {
           supabase
             .from("schools")
             .select(
-              "id,name,city,state,hc_first_name,hc_last_name,hc_email,athletics_url,maxpreps_url,hc_twitter,hc_facebook,social_not_available,athletics_not_available,maxpreps_not_available",
+              "id,name,city,state,hc_first_name,hc_last_name,hc_email,athletics_url,maxpreps_url,hc_twitter,hc_facebook,hc_instagram,social_not_available,athletics_not_available,maxpreps_not_available",
               opts
             )
             // Closed schools (program discontinued or school shut down) can
@@ -1686,7 +1687,7 @@ export default function DataQualityPage() {
         // see hasFullCoachRecord in lib/dataQuality.js for why.
         const hasAthletics = !isBlank(s.athletics_url) || s.athletics_not_available === true;
         const hasMaxpreps = !isBlank(s.maxpreps_url) || s.maxpreps_not_available === true;
-        const hasSocial = !isBlank(s.hc_twitter) || !isBlank(s.hc_facebook) || s.social_not_available === true;
+        const hasSocial = !isBlank(s.hc_twitter) || !isBlank(s.hc_facebook) || !isBlank(s.hc_instagram) || s.social_not_available === true;
         const athleticsNotAvailable = s.athletics_not_available === true;
         const maxprepsNotAvailable = s.maxpreps_not_available === true;
         const socialNotAvailable = s.social_not_available === true;
@@ -2421,7 +2422,7 @@ export default function DataQualityPage() {
     try {
       const rows = result.flagged.filter((r) => filter === "all" || r.issues.some((iss) => iss.code === filter));
       const csv = Papa.unparse({
-        fields: ["school_id", "school_name", "city", "state", "issues", "hc_first_name", "hc_last_name", "hc_email", "hc_cell", "hc_office", "hc_twitter", "hc_facebook", "maxpreps_url"],
+        fields: ["school_id", "school_name", "city", "state", "issues", "hc_first_name", "hc_last_name", "hc_email", "hc_cell", "hc_office", "hc_twitter", "hc_facebook", "hc_instagram", "maxpreps_url"],
         data: rows.map((r) => [
           r.school.id,
           r.school.name || "",
@@ -2435,6 +2436,7 @@ export default function DataQualityPage() {
           r.school.hc_office || "",
           r.school.hc_twitter || "",
           r.school.hc_facebook || "",
+          r.school.hc_instagram || "",
           r.school.maxpreps_url || "",
         ]),
       });
@@ -2453,7 +2455,7 @@ export default function DataQualityPage() {
     for (;;) {
       const { data, error } = await supabase
         .from("schools")
-        .select("id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,needs_review,needs_review_note,needs_review_marked_at,lat,lon,verification_status,maxpreps_url,athletics_url,website,confidence_score")
+        .select("id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,hc_instagram,needs_review,needs_review_note,needs_review_marked_at,lat,lon,verification_status,maxpreps_url,athletics_url,website,confidence_score")
         .order("id", { ascending: true })
         .range(from, from + PAGE_SIZE - 1);
       if (error) throw error;
@@ -2474,7 +2476,7 @@ export default function DataQualityPage() {
     try {
       const { data, error } = await supabase
         .from("schools")
-        .select("id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,needs_review,needs_review_note,needs_review_marked_at,maxpreps_url,athletics_url,website,verification_status,confidence_score")
+        .select("id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_cell,hc_office,hc_twitter,hc_facebook,hc_instagram,needs_review,needs_review_note,needs_review_marked_at,maxpreps_url,athletics_url,website,verification_status,confidence_score")
         .ilike("name", `%${q}%`)
         .order("name")
         .limit(25);
@@ -2855,7 +2857,7 @@ export default function DataQualityPage() {
     setDiscoverAthleticsError("");
     setAthleticsSuggestions([]);
     setDiscoverSocialError("");
-    setSocialSuggestions({ twitter: [], facebook: [] });
+    setSocialSuggestions({ twitter: [], facebook: [], instagram: [] });
     setAiSuggestError("");
     setAiSuggestInfo(null);
     setEditValues({
@@ -2866,6 +2868,7 @@ export default function DataQualityPage() {
       hc_office: school.hc_office || "",
       hc_twitter: school.hc_twitter || "",
       hc_facebook: school.hc_facebook || "",
+      hc_instagram: school.hc_instagram || "",
       maxpreps_url: school.maxpreps_url || "",
       athletics_url: school.athletics_url || "",
     });
@@ -2901,7 +2904,7 @@ export default function DataQualityPage() {
     setDiscoverAthleticsError("");
     setAthleticsSuggestions([]);
     setDiscoverSocialError("");
-    setSocialSuggestions({ twitter: [], facebook: [] });
+    setSocialSuggestions({ twitter: [], facebook: [], instagram: [] });
     setAiSuggestError("");
     setAiSuggestInfo(null);
     setEditValues({
@@ -2912,6 +2915,7 @@ export default function DataQualityPage() {
       hc_office: "",
       hc_twitter: "",
       hc_facebook: "",
+      hc_instagram: "",
       maxpreps_url: school.maxpreps_url || "",
       athletics_url: school.athletics_url || "",
     });
@@ -2927,7 +2931,7 @@ export default function DataQualityPage() {
     setDiscoverAthleticsError("");
     setAthleticsSuggestions([]);
     setDiscoverSocialError("");
-    setSocialSuggestions({ twitter: [], facebook: [] });
+    setSocialSuggestions({ twitter: [], facebook: [], instagram: [] });
     setAiSuggestError("");
     setAiSuggestInfo(null);
   }
@@ -3055,7 +3059,7 @@ export default function DataQualityPage() {
   async function discoverSocial(school) {
     setDiscoveringSocial(true);
     setDiscoverSocialError("");
-    setSocialSuggestions({ twitter: [], facebook: [] });
+    setSocialSuggestions({ twitter: [], facebook: [], instagram: [] });
     try {
       const {
         data: { session },
@@ -3067,7 +3071,7 @@ export default function DataQualityPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Could not search for social media.");
-      setSocialSuggestions({ twitter: json.twitter || [], facebook: json.facebook || [] });
+      setSocialSuggestions({ twitter: json.twitter || [], facebook: json.facebook || [], instagram: json.instagram || [] });
       if (!json.twitter?.length && !json.facebook?.length) setDiscoverSocialError("Nothing turned up for either platform. Try searching directly and paste the link in.");
     } catch (err) {
       setDiscoverSocialError(err.message || "Could not search for social media.");
@@ -3077,7 +3081,7 @@ export default function DataQualityPage() {
   }
   function pickSocialSuggestion(field, link) {
     setEditValues((prev) => ({ ...prev, [field]: link }));
-    setSocialSuggestions((prev) => ({ ...prev, [field === "hc_twitter" ? "twitter" : "facebook"]: [] }));
+    setSocialSuggestions((prev) => ({ ...prev, [field === "hc_twitter" ? "twitter" : field === "hc_instagram" ? "instagram" : "facebook"]: [] }));
   }
 
   async function resolvePendingFlags(schoolId) {
@@ -3277,6 +3281,9 @@ export default function DataQualityPage() {
     setSaving(school.id);
     setSaveError("");
     try {
+      // Facebook and Instagram have their own boxes; a link in the wrong one is refused so it never sits in the wrong column.
+      if (/instagram\.com|instagr\.am/i.test(editValues.hc_facebook || "")) throw new Error("The Facebook box has an Instagram link. Put it in the Instagram box.");
+      if (/facebook\.com|fb\.com/i.test(editValues.hc_instagram || "")) throw new Error("The Instagram box has a Facebook link. Put it in the Facebook box.");
       const before = school;
       const isCoachChange = coachChangeFrom?.id === before.id;
       const changes = [];
@@ -3912,7 +3919,7 @@ export default function DataQualityPage() {
                           {discoveringSocial ? "Searching…" : "Find Social Media"}
                         </button>
                         {discoverSocialError && <div style={{ fontSize: 12, color: "#b3261e", marginTop: 6 }}>{discoverSocialError}</div>}
-                        {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0) && (
+                        {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0 || socialSuggestions.instagram.length > 0) && (
                           <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 10 }}>
                             {socialSuggestions.twitter.length > 0 && (
                               <div>
@@ -3932,6 +3939,18 @@ export default function DataQualityPage() {
                                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                   {socialSuggestions.facebook.map((sugg) => (
                                     <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_facebook", sugg.link)}>
+                                      {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {socialSuggestions.instagram.length > 0 && (
+                              <div>
+                                <div style={{ fontSize: 11, fontWeight: 600, color: "#697386", marginBottom: 4 }}>INSTAGRAM RESULTS</div>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                  {socialSuggestions.instagram.map((sugg) => (
+                                    <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_instagram", sugg.link)}>
                                       {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
                                     </button>
                                   ))}
@@ -4100,7 +4119,7 @@ export default function DataQualityPage() {
                           {discoveringSocial ? "Searching…" : "Find Social Media"}
                         </button>
                         {discoverSocialError && <div style={{ fontSize: 12, color: "#b3261e", marginTop: 6 }}>{discoverSocialError}</div>}
-                        {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0) && (
+                        {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0 || socialSuggestions.instagram.length > 0) && (
                           <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 10 }}>
                             {socialSuggestions.twitter.length > 0 && (
                               <div>
@@ -4120,6 +4139,18 @@ export default function DataQualityPage() {
                                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                   {socialSuggestions.facebook.map((sugg) => (
                                     <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_facebook", sugg.link)}>
+                                      {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {socialSuggestions.instagram.length > 0 && (
+                              <div>
+                                <div style={{ fontSize: 11, fontWeight: 600, color: "#697386", marginBottom: 4 }}>INSTAGRAM RESULTS</div>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                  {socialSuggestions.instagram.map((sugg) => (
+                                    <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_instagram", sugg.link)}>
                                       {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
                                     </button>
                                   ))}
@@ -4313,7 +4344,7 @@ export default function DataQualityPage() {
                       {discoveringSocial ? "Searching…" : "Find Social Media"}
                     </button>
                     {discoverSocialError && <div style={{ fontSize: 12, color: "#b3261e", marginTop: 6 }}>{discoverSocialError}</div>}
-                    {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0) && (
+                    {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0 || socialSuggestions.instagram.length > 0) && (
                       <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 10 }}>
                         {socialSuggestions.twitter.length > 0 && (
                           <div>
@@ -4333,6 +4364,18 @@ export default function DataQualityPage() {
                             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                               {socialSuggestions.facebook.map((sugg) => (
                                 <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_facebook", sugg.link)}>
+                                  {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {socialSuggestions.instagram.length > 0 && (
+                          <div>
+                            <div style={{ fontSize: 11, fontWeight: 600, color: "#697386", marginBottom: 4 }}>INSTAGRAM RESULTS</div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                              {socialSuggestions.instagram.map((sugg) => (
+                                <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_instagram", sugg.link)}>
                                   {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
                                 </button>
                               ))}
@@ -5285,7 +5328,7 @@ export default function DataQualityPage() {
                           {discoveringSocial ? "Searching…" : "Find Social Media"}
                         </button>
                         {discoverSocialError && <div style={{ fontSize: 12, color: "#b3261e", marginTop: 6 }}>{discoverSocialError}</div>}
-                        {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0) && (
+                        {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0 || socialSuggestions.instagram.length > 0) && (
                           <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 10 }}>
                             {socialSuggestions.twitter.length > 0 && (
                               <div>
@@ -5305,6 +5348,18 @@ export default function DataQualityPage() {
                                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                   {socialSuggestions.facebook.map((sugg) => (
                                     <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_facebook", sugg.link)}>
+                                      {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {socialSuggestions.instagram.length > 0 && (
+                              <div>
+                                <div style={{ fontSize: 11, fontWeight: 600, color: "#697386", marginBottom: 4 }}>INSTAGRAM RESULTS</div>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                  {socialSuggestions.instagram.map((sugg) => (
+                                    <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_instagram", sugg.link)}>
                                       {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
                                     </button>
                                   ))}
@@ -5467,7 +5522,7 @@ export default function DataQualityPage() {
                           {discoveringSocial ? "Searching…" : "Find Social Media"}
                         </button>
                         {discoverSocialError && <div style={{ fontSize: 12, color: "#b3261e", marginTop: 6 }}>{discoverSocialError}</div>}
-                        {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0) && (
+                        {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0 || socialSuggestions.instagram.length > 0) && (
                           <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 10 }}>
                             {socialSuggestions.twitter.length > 0 && (
                               <div>
@@ -5487,6 +5542,18 @@ export default function DataQualityPage() {
                                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                   {socialSuggestions.facebook.map((sugg) => (
                                     <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_facebook", sugg.link)}>
+                                      {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {socialSuggestions.instagram.length > 0 && (
+                              <div>
+                                <div style={{ fontSize: 11, fontWeight: 600, color: "#697386", marginBottom: 4 }}>INSTAGRAM RESULTS</div>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                  {socialSuggestions.instagram.map((sugg) => (
+                                    <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_instagram", sugg.link)}>
                                       {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
                                     </button>
                                   ))}
@@ -5765,7 +5832,7 @@ export default function DataQualityPage() {
                         {discoveringSocial ? "Searching…" : "Find Social Media"}
                       </button>
                       {discoverSocialError && <div style={{ fontSize: 12, color: "#b3261e", marginTop: 6 }}>{discoverSocialError}</div>}
-                      {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0) && (
+                      {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0 || socialSuggestions.instagram.length > 0) && (
                         <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 10 }}>
                           {socialSuggestions.twitter.length > 0 && (
                             <div>
@@ -5785,6 +5852,18 @@ export default function DataQualityPage() {
                               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                 {socialSuggestions.facebook.map((sugg) => (
                                   <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_facebook", sugg.link)}>
+                                    {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {socialSuggestions.instagram.length > 0 && (
+                            <div>
+                              <div style={{ fontSize: 11, fontWeight: 600, color: "#697386", marginBottom: 4 }}>INSTAGRAM RESULTS</div>
+                              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                {socialSuggestions.instagram.map((sugg) => (
+                                  <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_instagram", sugg.link)}>
                                     {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
                                   </button>
                                 ))}
@@ -6111,7 +6190,7 @@ export default function DataQualityPage() {
                             {discoveringSocial ? "Searching…" : "Find Social Media"}
                           </button>
                           {discoverSocialError && <div style={{ fontSize: 12, color: "#b3261e", marginTop: 6 }}>{discoverSocialError}</div>}
-                          {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0) && (
+                          {(socialSuggestions.twitter.length > 0 || socialSuggestions.facebook.length > 0 || socialSuggestions.instagram.length > 0) && (
                             <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 10 }}>
                               {socialSuggestions.twitter.length > 0 && (
                                 <div>
@@ -6131,6 +6210,18 @@ export default function DataQualityPage() {
                                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                     {socialSuggestions.facebook.map((sugg) => (
                                       <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_facebook", sugg.link)}>
+                                        {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              {socialSuggestions.instagram.length > 0 && (
+                                <div>
+                                  <div style={{ fontSize: 11, fontWeight: 600, color: "#697386", marginBottom: 4 }}>INSTAGRAM RESULTS</div>
+                                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                    {socialSuggestions.instagram.map((sugg) => (
+                                      <button type="button" key={sugg.link} className="btn btn-sm" style={{ textAlign: "left", justifyContent: "flex-start", whiteSpace: "normal" }} onClick={() => pickSocialSuggestion("hc_instagram", sugg.link)}>
                                         {sugg.title} — <span style={{ color: "#697386" }}>{sugg.link}</span>
                                       </button>
                                     ))}
