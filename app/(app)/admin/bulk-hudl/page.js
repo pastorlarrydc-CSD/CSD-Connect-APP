@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import Papa from "papaparse";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -66,6 +66,8 @@ export default function BulkHudlPage() {
   const [hideApplied, setHideApplied] = useState(true);
   const [onlyWithMatches, setOnlyWithMatches] = useState(true);
   const [cardLimit, setCardLimit] = useState(PAGE_OF_CARDS);
+  const [searchStopped, setSearchStopped] = useState(""); // set when the search service itself is unavailable (for example out of credits)
+  const stopRef = useRef(false);
 
   const stateValue = stateFilter.trim().toUpperCase();
 
@@ -98,6 +100,7 @@ export default function BulkHudlPage() {
     setApplyResult(null);
     setApplyError("");
     setCardLimit(PAGE_OF_CARDS);
+    setSearchStopped("");
     try {
       const start = fromTop ? 0 : cursorId;
       let q = supabase
@@ -135,7 +138,13 @@ export default function BulkHudlPage() {
         body: JSON.stringify({ school_id: school.id }),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error || "Search failed.");
+      if (!res.ok) {
+        if (json.fatal) {
+          stopRef.current = true;
+          setSearchStopped(json.error || "The search service is unavailable.");
+        }
+        throw new Error(json.error || "Search failed.");
+      }
       setResults((prev) => ({ ...prev, [school.id]: { status: "done", candidates: json.candidates || [] } }));
     } catch (err) {
       setResults((prev) => ({ ...prev, [school.id]: { status: "error", error: err.message || "Search failed." } }));
@@ -146,10 +155,14 @@ export default function BulkHudlPage() {
     // Schools that were already searched successfully are skipped, so clicking again only retries the ones that failed or were not reached.
     const toSearch = batch.filter((s) => !appliedIds.has(s.id) && results[s.id]?.status !== "done");
     if (!toSearch.length) return;
+    stopRef.current = false;
+    setSearchStopped("");
     setSearching(true);
     setSearchedCount(0);
     setSearchTotal(toSearch.length);
     await runWithConcurrency(toSearch, SEARCH_CONCURRENCY, async (s) => {
+      // Once the search service says it is out of credits (or the key is rejected) there is no point asking for the rest.
+      if (stopRef.current) return;
       await searchOne(s);
       setSearchedCount((n) => n + 1);
     });
@@ -364,6 +377,12 @@ export default function BulkHudlPage() {
               </button>
             </div>
           </div>
+
+          {searchStopped && (
+            <div className="notice danger" style={{ marginBottom: 10 }}>
+              Searching stopped: {searchStopped} Schools not reached were left unsearched, and nothing was marked as "nothing found".
+            </div>
+          )}
 
           {hasSearchedAny && !searching && (
             <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 10, fontSize: 12.5 }}>
