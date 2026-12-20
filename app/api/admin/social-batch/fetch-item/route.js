@@ -61,7 +61,7 @@ export async function POST(req) {
 
     const { data: school, error: schoolErr } = await supabase
       .from("schools")
-      .select("id,name,city,state,hc_first_name,hc_last_name,hc_twitter,hc_facebook")
+      .select("id,name,city,state,hc_first_name,hc_last_name,hc_twitter,hc_facebook,hc_instagram")
       .eq("id", item.school_id)
       .maybeSingle();
     if (schoolErr || !school) {
@@ -80,14 +80,20 @@ export async function POST(req) {
     const twitterQuery = `(site:x.com OR site:twitter.com) "${fullName}" ${school.name} ${school.city || ""} ${school.state || ""}`;
     const facebookQuery = `site:facebook.com "${fullName}" ${school.name} ${school.city || ""} ${school.state || ""}`;
 
-    const [twitterResults, facebookResults] = await Promise.all([searchWeb(twitterQuery, serperKey), searchWeb(facebookQuery, serperKey)]);
+    const instagramQuery = `site:instagram.com "${fullName}" ${school.name} ${school.city || ""} ${school.state || ""}`;
 
-    if (twitterResults.length === 0 && facebookResults.length === 0) {
+    const [twitterResults, facebookResults, instagramResults] = await Promise.all([
+      searchWeb(twitterQuery, serperKey),
+      searchWeb(facebookQuery, serperKey),
+      searchWeb(instagramQuery, serperKey),
+    ]);
+
+    if (twitterResults.length === 0 && facebookResults.length === 0 && instagramResults.length === 0) {
       await supabase.from("social_batch_items").update({ fetch_status: "no_content" }).eq("id", itemId);
       return NextResponse.json({ fetch_status: "no_content" });
     }
 
-    const sourceText = buildSocialSourceText({ school, twitterResults, facebookResults });
+    const sourceText = buildSocialSourceText({ school, twitterResults, facebookResults, instagramResults });
 
     const { error: updateErr } = await supabase
       .from("social_batch_items")
