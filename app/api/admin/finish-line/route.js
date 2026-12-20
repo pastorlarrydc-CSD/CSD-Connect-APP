@@ -153,6 +153,7 @@ export async function GET(req) {
       for (const it of soc.data || []) {
         if (it.suggestion?.twitter_url) addFind(it.school_id, { kind: "Coach on X", value: it.suggestion.twitter_url, confidence: it.suggestion?.confidence || "" });
         if (it.suggestion?.facebook_url) addFind(it.school_id, { kind: "Coach on Facebook", value: it.suggestion.facebook_url, confidence: it.suggestion?.confidence || "" });
+        if (it.suggestion?.instagram_url) addFind(it.school_id, { kind: "Coach on Instagram", value: it.suggestion.instagram_url, confidence: it.suggestion?.confidence || "" });
       }
     }
 
