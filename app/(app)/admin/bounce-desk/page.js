@@ -454,7 +454,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
         setForm({
           hc_first_name: r.vacant ? "" : j.school.hc_first_name, hc_last_name: r.vacant ? "" : j.school.hc_last_name, hc_cell: j.school.hc_cell, hc_office: j.school.hc_office,
           ad_name: j.school.ad_name, ad_email: r.field === "ad_email" ? "" : j.school.ad_email,
-          hc_twitter: j.school.hc_twitter || "", hc_facebook: j.school.hc_facebook || "", hc_instagram: j.school.hc_instagram || "", social_none: !!j.school.social_not_available,
+          hc_twitter: j.school.hc_twitter || "", hc_facebook: j.school.hc_facebook || "", hc_instagram: j.school.hc_instagram || "", hudl_team_url: j.school.hudl_team_url || "", social_none: !!j.school.social_not_available,
           email: r.stage === "open" ? "" : r.current_email,
         });
       })
@@ -501,8 +501,9 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
     if (clean(form.hc_twitter) !== clean(s0.hc_twitter)) { fields.hc_twitter = form.hc_twitter; socialChanged = true; }
     if (clean(form.hc_facebook) !== clean(s0.hc_facebook)) { fields.hc_facebook = form.hc_facebook; socialChanged = true; }
     if (clean(form.hc_instagram) !== clean(s0.hc_instagram)) { fields.hc_instagram = form.hc_instagram; socialChanged = true; }
+    if (clean(form.hudl_team_url) !== clean(s0.hudl_team_url)) { fields.hudl_team_url = form.hudl_team_url; socialChanged = true; }
     if (!!form.social_none !== !!s0.social_not_available) { fields.social_not_available = !!form.social_none; socialChanged = true; }
-    if (emailBlank && !adChanged && !socialChanged) return onError("Type or pick the new email address first, or use \"No working address\". To add only the athletic director or the coach's X, Facebook or Instagram, fill those boxes in and save.");
+    if (emailBlank && !adChanged && !socialChanged) return onError("Type or pick the new email address first, or use \"No working address\". To add only the athletic director, the coach's X, Facebook or Instagram, or the Hudl page, fill those boxes in and save.");
     if (!emailBlank && r.stage === "open" && !r.vacant && clean(form.email).toLowerCase() === r.bounced_email) return onError("That is the same address that bounced. If you checked and it is correct, use \"This address is correct: keep it\".");
     setSaving(true);
     try {
@@ -773,6 +774,7 @@ function Row({ row: r, open, onToggle, post, authedFetch, onSaved, onError }) {
                   <label style={{ fontSize: 12 }}>Coach on X<input style={inp} value={form.hc_twitter} onChange={(e) => { set("hc_twitter", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="@CoachName or x.com/CoachName" /></label>
                   <label style={{ fontSize: 12 }}>Facebook<input style={inp} value={form.hc_facebook} onChange={(e) => { set("hc_facebook", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="facebook.com/PageName" /></label>
                   <label style={{ fontSize: 12 }}>Instagram<input style={inp} value={form.hc_instagram} onChange={(e) => { set("hc_instagram", e.target.value); if (clean(e.target.value)) set("social_none", false); }} placeholder="@handle or instagram.com/name" /></label>
+                  <label style={{ fontSize: 12 }}>Hudl team page<input style={inp} value={form.hudl_team_url || ""} onChange={(e) => set("hudl_team_url", e.target.value)} placeholder="hudl.com/team/… or fan.hudl.com/…" /></label>
                 </div>
                 <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, marginTop: 8, color: clean(form.hc_twitter) || clean(form.hc_facebook) || clean(form.hc_instagram) ? "#9aa3b2" : "#3c4658" }}>
                   <input type="checkbox" checked={!!form.social_none} disabled={!!(clean(form.hc_twitter) || clean(form.hc_facebook) || clean(form.hc_instagram))} onChange={(e) => set("social_none", e.target.checked)} />
