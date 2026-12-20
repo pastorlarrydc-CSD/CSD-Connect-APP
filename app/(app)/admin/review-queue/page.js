@@ -38,7 +38,7 @@ const ROWS_PER_TOOL_CAP = 500; // keeps the initial load fast even if a tool's p
 // lib/coachInfoLookup.js's SYSTEM_PROMPT) -- included here so they show up
 // in the changed-fields diff and get written on Apply exactly like every
 // other suggested coach-info field.
-const COACH_INFO_FIELDS = ["hc_first_name", "hc_last_name", "hc_email", "hc_office", "hc_cell", "hc_twitter", "hc_facebook", "ad_name", "ad_email"];
+const COACH_INFO_FIELDS = ["hc_first_name", "hc_last_name", "hc_email", "hc_office", "hc_cell", "hc_twitter", "hc_facebook", "hc_instagram", "ad_name", "ad_email"];
 const COACH_INFO_FIELD_LABELS = {
   hc_first_name: "First name",
   hc_last_name: "Last name",
@@ -47,6 +47,7 @@ const COACH_INFO_FIELD_LABELS = {
   hc_cell: "Cell",
   hc_twitter: "Twitter / X",
   hc_facebook: "Facebook",
+  hc_instagram: "Instagram",
   ad_name: "Athletic Director",
   ad_email: "AD email",
 };
@@ -58,7 +59,7 @@ const TOOLS = [
     itemsTable: "coach_info_batch_items",
     href: "/admin/batch-coach-info",
     select:
-      "id,batch_run_id,school_id,suggestion,suggestion_error,review_status,school:schools(id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_office,hc_cell,hc_twitter,hc_facebook,ad_name,ad_email,needs_review)",
+      "id,batch_run_id,school_id,suggestion,suggestion_error,review_status,school:schools(id,name,city,state,hc_first_name,hc_last_name,hc_email,hc_office,hc_cell,hc_twitter,hc_facebook,hc_instagram,ad_name,ad_email,needs_review)",
   },
   {
     key: "athletics",
@@ -79,7 +80,7 @@ const TOOLS = [
     label: "Social Media",
     itemsTable: "social_batch_items",
     href: "/admin/batch-social",
-    select: "id,school_id,suggestion,suggestion_error,review_status,school:schools(id,name,city,state,hc_twitter,hc_facebook)",
+    select: "id,school_id,suggestion,suggestion_error,review_status,school:schools(id,name,city,state,hc_twitter,hc_facebook,hc_instagram)",
   },
 ];
 const TOOL_BY_KEY = Object.fromEntries(TOOLS.map((t) => [t.key, t]));
@@ -321,6 +322,10 @@ export default function ReviewQueuePage() {
         if (sug.facebook_url && sug.facebook_url !== (s.hc_facebook || "")) {
           update.hc_facebook = sug.facebook_url;
           changes.push({ school_id: s.id, field_name: "hc_facebook", old_value: s.hc_facebook || null, new_value: sug.facebook_url, source: `Batch AI lookup (${sug.confidence} confidence, reviewed)`, changed_by: user.id });
+        }
+        if (sug.instagram_url && sug.instagram_url !== (s.hc_instagram || "")) {
+          update.hc_instagram = sug.instagram_url;
+          changes.push({ school_id: s.id, field_name: "hc_instagram", old_value: s.hc_instagram || null, new_value: sug.instagram_url, source: `Batch AI lookup (${sug.confidence} confidence, reviewed)`, changed_by: user.id });
         }
       }
 
@@ -641,6 +646,12 @@ export default function ReviewQueuePage() {
                               <div>
                                 <strong>Facebook:</strong> {sug.facebook_url}
                                 {s.hc_facebook ? <span style={{ color: "#9aa1ab" }}> (was: {s.hc_facebook})</span> : null}
+                              </div>
+                            )}
+                            {sug.instagram_url && (
+                              <div>
+                                <strong>Instagram:</strong> {sug.instagram_url}
+                                {s.hc_instagram ? <span style={{ color: "#9aa1ab" }}> (was: {s.hc_instagram})</span> : null}
                               </div>
                             )}
                           </>
