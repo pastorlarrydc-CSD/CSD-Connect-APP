@@ -7,7 +7,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { validEmail, SHEET_YEARS, isAdAsk } from "@/lib/checkin";
-import { normalizeXUrl, normalizeFacebookUrl } from "@/lib/needsReviewEdit";
+import { normalizeXUrl, normalizeFacebookUrl, normalizeInstagramUrl } from "@/lib/needsReviewEdit";
 
 const MAX = 200;
 const MAX_NOTE = 800;
@@ -90,8 +90,16 @@ export async function POST(req, { params }) {
     }
     if (s(p.hc_facebook, MAX_LINK)) {
       const fb = normalizeFacebookUrl(s(p.hc_facebook, MAX_LINK));
-      if (!fb) return NextResponse.json({ error: "That Facebook link doesn't look right. Paste the page's web address, or leave it blank." }, { status: 400 });
+      if (!fb) {
+        const igInstead = /instagram\.com|instagr\.am/i.test(s(p.hc_facebook, MAX_LINK));
+        return NextResponse.json({ error: igInstead ? "That looks like an Instagram link. Please put it in the Instagram box instead." : "That Facebook link doesn't look right. Paste the page's web address, or leave it blank." }, { status: 400 });
+      }
       proposed.hc_facebook = fb;
+    }
+    if (s(p.hc_instagram, MAX_LINK)) {
+      const ig = normalizeInstagramUrl(s(p.hc_instagram, MAX_LINK));
+      if (!ig) return NextResponse.json({ error: "That Instagram handle or link doesn't look right. Try @CoachName, or leave it blank." }, { status: 400 });
+      proposed.hc_instagram = ig;
     }
     if (kind === "sheets") {
       let v = s(p.sheet_link, MAX_LINK);
