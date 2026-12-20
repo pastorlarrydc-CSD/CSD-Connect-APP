@@ -110,7 +110,7 @@ export default function BulkSocialPage() {
     try {
       const { data, error } = await supabase
         .from("schools")
-        .select("id,name,city,state,hc_first_name,hc_last_name,hc_twitter,hc_facebook")
+        .select("id,name,city,state,hc_first_name,hc_last_name,hc_twitter,hc_facebook,hc_instagram")
         .gt("id", cursorId)
         .not("hc_last_name", "is", null)
         .neq("hc_last_name", "")
@@ -147,7 +147,7 @@ export default function BulkSocialPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Search failed.");
-      setResults((prev) => ({ ...prev, [school.id]: { status: "done", twitter: json.twitter || [], facebook: json.facebook || [] } }));
+      setResults((prev) => ({ ...prev, [school.id]: { status: "done", twitter: json.twitter || [], facebook: json.facebook || [], instagram: json.instagram || [] } }));
     } catch (err) {
       setResults((prev) => ({ ...prev, [school.id]: { status: "error", error: err.message || "Search failed." } }));
     }
@@ -172,7 +172,7 @@ export default function BulkSocialPage() {
 
   const selectedToApply = batch.filter((s) => {
     const sel = selections[s.id];
-    return sel && (sel.twitter !== undefined || sel.facebook !== undefined) && !appliedIds.has(s.id);
+    return sel && (sel.twitter !== undefined || sel.facebook !== undefined || sel.instagram !== undefined) && !appliedIds.has(s.id);
   });
 
   async function applySelections() {
@@ -189,6 +189,7 @@ export default function BulkSocialPage() {
         const update = {};
         if (sel.twitter !== undefined) update.hc_twitter = sel.twitter || null;
         if (sel.facebook !== undefined) update.hc_facebook = sel.facebook || null;
+        if (sel.instagram !== undefined) update.hc_instagram = sel.instagram || null;
         const { error } = await supabase.from("schools").update(update).eq("id", s.id);
         if (error) throw error;
         if (sel.twitter !== undefined) {
@@ -196,6 +197,9 @@ export default function BulkSocialPage() {
         }
         if (sel.facebook !== undefined) {
           changes.push({ school_id: s.id, field_name: "hc_facebook", old_value: s.hc_facebook || null, new_value: sel.facebook || null, source: "Social media bulk discovery (reviewed)", changed_by: user.id });
+        }
+        if (sel.instagram !== undefined) {
+          changes.push({ school_id: s.id, field_name: "hc_instagram", old_value: s.hc_instagram || null, new_value: sel.instagram || null, source: "Social media bulk discovery (reviewed)", changed_by: user.id });
         }
       }
       if (changes.length) {
@@ -219,7 +223,7 @@ export default function BulkSocialPage() {
     const csv = Papa.unparse({
       fields: [
         "school_id", "school_name", "city", "state", "coach",
-        "current_twitter", "selected_twitter", "current_facebook", "selected_facebook",
+        "current_twitter", "selected_twitter", "current_facebook", "selected_facebook", "current_instagram", "selected_instagram",
         "search_status", "applied",
       ],
       data: batch.map((s) => {
@@ -231,6 +235,7 @@ export default function BulkSocialPage() {
           [s.hc_first_name, s.hc_last_name].filter(Boolean).join(" "),
           s.hc_twitter || "", sel.twitter ?? "",
           s.hc_facebook || "", sel.facebook ?? "",
+          s.hc_instagram || "", sel.instagram ?? "",
           status, appliedIds.has(s.id) ? "Yes" : "No",
         ];
       }),
@@ -261,7 +266,7 @@ export default function BulkSocialPage() {
 
   function renderColumn(s, field, label, candidates) {
     const applied = appliedIds.has(s.id);
-    const current = s[field === "twitter" ? "hc_twitter" : "hc_facebook"];
+    const current = s[field === "twitter" ? "hc_twitter" : field === "instagram" ? "hc_instagram" : "hc_facebook"];
     const sel = selections[s.id];
     if (current) {
       return (
@@ -413,9 +418,10 @@ export default function BulkSocialPage() {
                     </div>
                   )}
                   {(!r || r.status === "done") && (
-                    <div style={{ marginTop: 8, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                    <div style={{ marginTop: 8, display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 16 }}>
                       {renderColumn(s, "twitter", "Twitter / X", r?.twitter)}
                       {renderColumn(s, "facebook", "Facebook", r?.facebook)}
+                      {renderColumn(s, "instagram", "Instagram", r?.instagram)}
                     </div>
                   )}
                 </div>
