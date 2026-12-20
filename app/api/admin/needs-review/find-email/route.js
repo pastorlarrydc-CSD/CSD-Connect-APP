@@ -81,7 +81,7 @@ export async function POST(req) {
     const serperKey = process.env.SERPER_API_KEY;
     const location = serperLocationForState(school.state);
     const coachName = `${first} ${last}`.trim();
-    const socialSearch = { x: [], facebook: [] };
+    const socialSearch = { x: [], facebook: [], instagram: [] };
 
     // Page text collected so far: { label, url, text }
     const pages = [];
@@ -111,6 +111,7 @@ export async function POST(req) {
       const socialQueries = [
         `"${coachName}" ${school.name} ${school.state || ""} football coach (site:x.com OR site:twitter.com)`,
         `"${coachName}" ${school.name} ${school.state || ""} football coach site:facebook.com`,
+        `"${coachName}" ${school.name} ${school.state || ""} football coach site:instagram.com`,
       ];
       const [resultSets, socialSets] = await Promise.all([
         Promise.all(queries.map((q) => searchWeb(q, serperKey, location))),
@@ -118,6 +119,7 @@ export async function POST(req) {
       ]);
       socialSearch.x = socialSets[0] || [];
       socialSearch.facebook = socialSets[1] || [];
+      socialSearch.instagram = socialSets[2] || [];
       const seen = new Set(pages.map((p) => p.url));
       const toFetch = [];
       for (const results of resultSets) {
@@ -158,6 +160,7 @@ export async function POST(req) {
     const social = mergeSocial([
       socialFromResults(socialSearch.x, "x", socialCtx),
       socialFromResults(socialSearch.facebook, "facebook", socialCtx),
+      socialFromResults(socialSearch.instagram, "instagram", socialCtx),
       ...pages.filter((p) => p.label !== "search snippet").map((p) => socialFromPageText(p.text, p.label, socialCtx)),
     ]);
 
