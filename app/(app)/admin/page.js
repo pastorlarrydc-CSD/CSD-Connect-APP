@@ -330,6 +330,9 @@ export default function AdminPage() {
               <Link href="/admin/zerobounce" className="btn btn-sm btn-gold" style={{ marginRight: 8 }}>
                 ZeroBounce Results
               </Link>
+              <Link href="/admin/email-checks" className="btn btn-sm btn-gold" style={{ marginRight: 8 }}>
+                Email Checks
+              </Link>
               <Link href="/admin/state-progress" className="btn btn-sm btn-gold">
                 State Progress
               </Link>
