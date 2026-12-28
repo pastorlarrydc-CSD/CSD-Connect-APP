@@ -329,6 +329,11 @@ export default function ProspectsPage() {
             {exporting ? "Exporting…" : "Download Prospects CSV"}
           </button>
           {canBulkAdd && (
+            <Link href="/prospects/paste-bio" className="btn btn-sm">
+              Add from X Bio
+            </Link>
+          )}
+          {canBulkAdd && (
             <Link href="/prospects/bulk-add" className="btn btn-sm btn-primary">
               Bulk Add Prospects (CSV)
             </Link>
