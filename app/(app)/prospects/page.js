@@ -308,6 +308,18 @@ export default function ProspectsPage() {
     setDuplicateMatches([]);
   }
 
+  // The Reviewed checkbox on each row: moves a prospect between Submitted and Reviewed. (Contacted is left alone.)
+  async function toggleReviewed(p) {
+    if (p.status === "contacted") return;
+    const next = p.status === "reviewed" ? "submitted" : "reviewed";
+    setProspects((rows) => rows.map((r) => (r.id === p.id ? { ...r, status: next } : r)));
+    const { error } = await supabase.from("prospects").update({ status: next }).eq("id", p.id);
+    if (error) {
+      setProspects((rows) => rows.map((r) => (r.id === p.id ? { ...r, status: p.status } : r)));
+      setExportError(`Could not change the status: ${error.message}`);
+    }
+  }
+
   async function deleteProspect(id) {
     if (!confirm("Delete this prospect? This cannot be undone.")) return;
     await supabase.from("prospects").delete().eq("id", id);
@@ -577,7 +589,9 @@ export default function ProspectsPage() {
                 return (
                   <div className="log-item" key={p.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
                     <Link href={`/prospects/${p.id}`} style={{ textDecoration: "none", color: "inherit", flex: 1 }}>
-                      <span className="when">{STATUS_LABEL[p.status] || p.status}</span>
+                      <span className="when" style={p.status === "reviewed" || p.status === "contacted" ? { color: "#1e7a3d", fontWeight: 700 } : undefined}>
+                        {p.status === "reviewed" ? "✓ " : ""}{STATUS_LABEL[p.status] || p.status}
+                      </span>
                       <strong>{p.athlete_name}</strong> {p.grad_year ? `· Class of ${p.grad_year}` : ""} {p.position ? `· ${p.position}` : ""} {p.level_of_play ? `· ${p.level_of_play}` : ""}
                       {p.is_underexposed && (
                         <span className="badge badge-not-contacted" style={{ marginLeft: 6 }} title="No offers/commitment on file yet, but the profile has substance — worth a look.">
@@ -589,11 +603,22 @@ export default function ProspectsPage() {
                         {p.athlete_email ? ` · ${p.athlete_email}` : ""}{p.athlete_cell ? ` · ${p.athlete_cell}` : ""}
                         {p.committed_to ? ` · Committed to ${p.committed_to}` : ""}
                       </div>
+                      {p.updated_at && (
+                        <div style={{ fontSize: 11.5, color: "#1e7a3d", marginTop: 2, fontWeight: 600 }}>
+                          Updated {new Date(p.updated_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                        </div>
+                      )}
                     </Link>
                     {canManage && (
-                      <button className="btn btn-sm btn-danger" onClick={() => deleteProspect(p.id)}>
-                        Delete
-                      </button>
+                      <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                        <label style={{ display: "flex", gap: 5, alignItems: "center", fontSize: 12.5, cursor: p.status === "contacted" ? "default" : "pointer" }} title="Tick when you have finished checking this prospect">
+                          <input type="checkbox" checked={p.status !== "submitted"} disabled={p.status === "contacted"} onChange={() => toggleReviewed(p)} />
+                          Reviewed
+                        </label>
+                        <button className="btn btn-sm btn-danger" onClick={() => deleteProspect(p.id)}>
+                          Delete
+                        </button>
+                      </div>
                     )}
                   </div>
                 );
