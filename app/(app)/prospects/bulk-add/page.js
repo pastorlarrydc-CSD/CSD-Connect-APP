@@ -63,8 +63,8 @@ const HEADER_ALIASES = {
   height: ["height", "ht"],
   weight: ["weight", "wt"],
   gpa: ["gpa"],
-  hudl_url: ["hudl url", "hudl profile url", "hudl profile", "hudl", "hudl link", "film", "film link"],
-  x_url: ["x url", "x", "twitter", "twitter url", "twitter link", "x link", "x (twitter) url"],
+  hudl_url: ["hudl url", "hudl profile url", "hudl profile", "hudl", "hudl link", "film", "film link", "hudl profile link", "hudl page", "hudl profile page", "hudl video", "hudl video url", "hudl video link", "highlight", "highlights", "highlight link", "highlight url", "film url"],
+  x_url: ["x url", "x", "twitter", "twitter url", "twitter link", "x link", "x (twitter) url", "x profile", "x profile url", "x profile link", "twitter profile", "twitter profile url", "x account", "x twitter", "twitter x", "x twitter url", "x twitter link", "social", "social media"],
   athlete_email: ["athlete email", "email", "email address"],
   athlete_cell: ["athlete cell", "cell", "phone", "mobile", "cell phone", "phone number"],
   city: ["city"],
@@ -84,7 +84,7 @@ const HEADER_ALIASES = {
   bench_press_reps: ["bench press reps", "bench reps", "bench", "bench press"],
   school_zip: ["zip", "zip code", "postal code"],
   ets_number: ["ets number", "ets", "ets no", "ets #"],
-  x_profile: ["x handle", "twitter handle", "handle"],
+  x_profile: ["x handle", "twitter handle", "handle", "x username", "twitter username", "username"],
   hc_rating: ["hc rating", "head coach rating", "coach rating"],
   scout_rating: ["scout rating"],
   best_rating: ["best rating"],
@@ -119,6 +119,32 @@ const ALIAS_LOOKUP = (() => {
 function resolveHeader(raw) {
   const normalized = normalizeHeaderText(raw);
   return ALIAS_LOOKUP[normalized] || normalized.replace(/\s+/g, "_");
+}
+
+// Column names the importer understands. Any other column in a file is ignored, and the preview says so.
+const RECOGNIZED_COLUMNS = new Set([...Object.keys(HEADER_ALIASES), ...ALLOWED_FIELDS, "school_2", "state_2"]);
+
+const X_HANDLE_OK = (s) => /^[A-Za-z0-9_]{1,15}$/.test(s);
+function xHandleFromLink(s) {
+  const m = String(s || "").match(/(?:x|twitter)\.com\/@?([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/i);
+  return m && !/^(i|home|intent|search|share|hashtag)$/i.test(m[1]) ? m[1] : "";
+}
+// The X column may hold a link (https://x.com/name), an @handle, or a bare handle: work out the handle and the link from whichever it is.
+function readXColumns(handleCell, linkCell) {
+  const rawLink = String(linkCell || "").trim();
+  const rawHandle = String(handleCell || "").trim().replace(/^@/, "");
+  const bareLink = rawLink.replace(/^@/, "");
+  const handle =
+    (X_HANDLE_OK(rawHandle) ? rawHandle : "") || xHandleFromLink(rawHandle) || xHandleFromLink(rawLink) || (X_HANDLE_OK(bareLink) ? bareLink : "");
+  let url = /^https?:\/\//i.test(rawLink) ? rawLink : null;
+  if (!url && handle) url = `https://x.com/${handle}`;
+  return { handle, url };
+}
+function cleanHudl(v) {
+  const t = String(v || "").trim();
+  if (!t) return null;
+  if (/^https?:\/\//i.test(t)) return t;
+  return /hudl\.com/i.test(t) ? `https://${t.replace(/^\/+/, "")}` : t;
 }
 
 function trimStr(v) {
@@ -390,6 +416,7 @@ export default function BulkAddProspectsPage() {
         return mapped;
       });
       if (!mappedRows.length) throw new Error("The file has no data rows.");
+      const unknownColumns = (parsed.meta?.fields || []).filter((h) => trimStr(h) && !RECOGNIZED_COLUMNS.has(resolveHeader(h)));
 
       const schools = await fetchAllSchools();
       const byId = new Map(schools.map((s) => [String(s.id), s]));
@@ -419,6 +446,9 @@ export default function BulkAddProspectsPage() {
       const ready = [];
       const skipped = [];
       const rowWarnings = [];
+      if (unknownColumns.length) {
+        rowWarnings.push(`These columns in the file were not recognized and will NOT be imported: ${unknownColumns.map((c) => `"${c}"`).join(", ")}. Rename them to match the template (for example "X URL" and "Hudl Profile URL") if they should be.`);
+      }
 
       mappedRows.forEach((row, i) => {
         const label = row.athlete_name || `Row ${i + 2}`;
@@ -471,9 +501,7 @@ export default function BulkAddProspectsPage() {
         const athleteCell = trimStr(row.athlete_cell) || null;
         const guardianEmail = trimStr(row.guardian_email) || null;
         const guardianCell = trimStr(row.guardian_cell) || null;
-        const xHandle = trimStr(row.x_profile).replace(/^@/, "");
-        let xUrl = trimStr(row.x_url) || null;
-        if (!xUrl && /^[A-Za-z0-9_]{1,15}$/.test(xHandle)) xUrl = `https://x.com/${xHandle}`;
+        const { handle: xHandle, url: xUrl } = readXColumns(row.x_profile, row.x_url);
 
         ready.push({
           submitted_by: user.id,
@@ -490,7 +518,7 @@ export default function BulkAddProspectsPage() {
           state: rowState || null,
           school_id: schoolId,
           level_of_play: trimStr(row.level_of_play) || null,
-          hudl_url: trimStr(row.hudl_url) || null,
+          hudl_url: cleanHudl(row.hudl_url),
           x_url: xUrl,
           x_profile: xHandle ? `@${xHandle}` : null,
           hc_rating: trimStr(row.hc_rating) || null,
@@ -695,6 +723,8 @@ export default function BulkAddProspectsPage() {
                       <th>City/State</th>
                       <th>Email</th>
                       <th>Cell</th>
+                      <th>X</th>
+                      <th>Hudl</th>
                       <th>Guardian Auth.</th>
                       <th>Duplicate?</th>
                     </tr>
@@ -709,6 +739,8 @@ export default function BulkAddProspectsPage() {
                         <td>{r.city || "—"}{r.state ? `, ${r.state}` : ""}</td>
                         <td>{r.athlete_email || "—"}</td>
                         <td>{r.athlete_cell || "—"}</td>
+                        <td>{r.x_url ? <a href={r.x_url} target="_blank" rel="noreferrer">{r.x_profile || "link"}</a> : "—"}</td>
+                        <td>{r.hudl_url ? <a href={r.hudl_url} target="_blank" rel="noreferrer">link</a> : "—"}</td>
                         <td>{r.guardian_authorized ? "Yes" : "No"}</td>
                         <td>
                           {r.possibleDuplicate ? (
