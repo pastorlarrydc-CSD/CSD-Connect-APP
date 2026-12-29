@@ -76,10 +76,43 @@ export default function PastePlayersBox({ school, existing, userId, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const busy = useRef(false);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [fileNote, setFileNote] = useState("");
 
-  function readIt() {
+  async function onFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setFileBusy(true);
+    setFileNote("");
     setMsg("");
-    const out = parsePlayerPaste(text);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/admin/read-player-file", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session?.access_token}` },
+        body: fd,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not read that file.");
+      setText(json.text);
+      setSource(`Uploaded ${file.name} (${today})`);
+      setFileNote(json.note || `Read ${file.name}.`);
+      readIt(json.text);
+    } catch (err) {
+      setFileNote(err.message || "Could not read that file.");
+    } finally {
+      setFileBusy(false);
+    }
+  }
+
+  function readIt(overrideText) {
+    setMsg("");
+    const out = parsePlayerPaste(typeof overrideText === "string" ? overrideText : text);
     setNotes(out.notes);
     setRows(
       out.rows.map((r, i) => {
@@ -183,6 +216,14 @@ export default function PastePlayersBox({ school, existing, userId, onSaved }) {
         spreadsheet with column headings are matched by heading. Players go onto {school.name}. Nothing saves until you click Add.
       </p>
       {msg && <div className="notice" style={{ marginBottom: 8 }}>{msg}</div>}
+      <div style={{ marginBottom: 8, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <label className="btn btn-sm" style={{ cursor: fileBusy ? "wait" : "pointer" }}>
+          {fileBusy ? "Reading the file…" : "Upload a file (PDF, Excel, Word, PowerPoint, CSV, picture)"}
+          <input type="file" accept=".pdf,.xlsx,.docx,.pptx,.csv,.tsv,.txt,.png,.jpg,.jpeg" onChange={onFile} disabled={fileBusy} style={{ display: "none" }} />
+        </label>
+        <span style={{ fontSize: 12, color: "#697386" }}>or paste below. Files up to 4 MB.</span>
+      </div>
+      {fileNote && <div className="notice" style={{ marginBottom: 8 }}>{fileNote}</div>}
       <textarea
         value={text}
         onChange={(e) => {
@@ -194,7 +235,7 @@ export default function PastePlayersBox({ school, existing, userId, onSaved }) {
         style={{ width: "100%", border: "1px solid #dde1e7", borderRadius: 7, padding: "8px 10px", fontFamily: "inherit", fontSize: 13 }}
       />
       <div style={{ marginTop: 8 }}>
-        <button type="button" className="btn btn-sm btn-primary" onClick={readIt} disabled={!text.trim()}>
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => readIt()} disabled={!text.trim()}>
           Read it
         </button>
       </div>
