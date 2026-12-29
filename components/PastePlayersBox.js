@@ -264,6 +264,14 @@ export default function PastePlayersBox({ school, existing, userId, onSaved }) {
             <div className="empty-state">No players were found in that paste.</div>
           ) : (
             <>
+              <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                <button type="button" className="btn btn-sm" onClick={() => setRows((all) => all.map((x) => ({ ...x, tick: Boolean(x.name.trim()) })))}>
+                  Tick all
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => setRows((all) => all.map((x) => ({ ...x, tick: false })))}>
+                  Untick all
+                </button>
+              </div>
               <div style={{ overflowX: "auto" }}>
                 <table style={{ width: "100%", fontSize: 12.5, borderCollapse: "collapse" }}>
                   <thead>
