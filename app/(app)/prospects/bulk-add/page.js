@@ -1,5 +1,5 @@
 "use client";
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import Link from "next/link";
 import Papa from "papaparse";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -286,6 +286,25 @@ export default function BulkAddProspectsPage() {
 
   const canBulkAdd = profile?.role === "verifier" || profile?.role === "sysadmin";
 
+  // Opened from a school's page (?school=ID): every row in the file is attached to that school.
+  const [forcedSchool, setForcedSchool] = useState(null);
+  useEffect(() => {
+    const sid = parseInt(new URLSearchParams(window.location.search).get("school") || "", 10);
+    if (!sid) return undefined;
+    let alive = true;
+    supabase
+      .from("schools")
+      .select("id,name,city,state")
+      .eq("id", sid)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (alive && data) setForcedSchool(data);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [supabase]);
+
   const fetchAllProspects = useCallback(async () => {
     const rows = [];
     let offset = 0;
@@ -465,7 +484,14 @@ export default function BulkAddProspectsPage() {
         const rowState = (trimStr(row.state) || trimStr(row.state_2)).toUpperCase();
         const rowEts = trimStr(row.ets_number);
 
-        if (rowSchoolId && byId.has(rowSchoolId)) {
+        if (forcedSchool) {
+          // Chosen from the school's page: this school for every row, with a warning when a row names a different one.
+          schoolId = forcedSchool.id;
+          const said = rowSchoolName;
+          if ((said && normalizeSchoolName(said) !== normalizeSchoolName(forcedSchool.name)) || (rowState && rowState !== String(forcedSchool.state || "").toUpperCase())) {
+            rowWarnings.push(`${label}: the file says "${said || "(no school)"}${rowState ? `, ${rowState}` : ""}" but this row will be added to ${forcedSchool.name}, ${forcedSchool.state}.`);
+          }
+        } else if (rowSchoolId && byId.has(rowSchoolId)) {
           schoolId = byId.get(rowSchoolId).id;
         } else if (rowEts && byEts.has(rowEts)) {
           schoolId = byEts.get(rowEts).id;
@@ -619,6 +645,24 @@ export default function BulkAddProspectsPage() {
           <p>Upload a CSV of prospect sheets from HS coaches to add many athletes at once.</p>
         </div>
       </div>
+
+      {forcedSchool && (
+        <div className="notice" style={{ marginBottom: 14 }}>
+          Adding to <strong>{forcedSchool.name}</strong> ({forcedSchool.city}, {forcedSchool.state}). Every row in the file will be attached to this school; any row that names a different school is flagged in the preview.{" "}
+          <Link href={`/schools/${forcedSchool.id}`}>Back to the school</Link>
+          {" · "}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setForcedSchool(null);
+              resetPreview();
+            }}
+          >
+            Use the school names in the file instead
+          </button>
+        </div>
+      )}
 
       <div className="card" style={{ marginBottom: 14 }}>
         <h3>Export Current Prospects</h3>
