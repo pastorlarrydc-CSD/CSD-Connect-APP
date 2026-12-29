@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
+import PastePlayersBox from "@/components/PastePlayersBox";
 import { useParams, useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
@@ -208,12 +209,13 @@ export default function SchoolProfilePage() {
 
   // Prospects linked to this school (shown in the "Prospects at this school" card)
   const [schoolProspects, setSchoolProspects] = useState([]);
+  const [prospectsTick, setProspectsTick] = useState(0);
   useEffect(() => {
     if (!id) return undefined;
     let alive = true;
     supabase
       .from("prospects")
-      .select("id,athlete_name,grad_year,position,status,updated_at,athlete_email,athlete_cell,x_profile,x_url,hudl_url")
+      .select("id,athlete_name,grad_year,position,height,weight,gpa,status,updated_at,athlete_email,athlete_cell,x_profile,x_url,hudl_url,forty_yard_dash,vertical_jump,broad_jump,bench_press_reps,shuttle_time,squat_max")
       .eq("school_id", id)
       .order("grad_year", { ascending: true })
       .order("athlete_name", { ascending: true })
@@ -223,7 +225,7 @@ export default function SchoolProfilePage() {
     return () => {
       alive = false;
     };
-  }, [id, supabase]);
+  }, [id, supabase, prospectsTick]);
 
   // Suggest-a-correction (existing flow, for anyone who isn't the verified owner)
   const [showCorrectionForm, setShowCorrectionForm] = useState(false);
@@ -2487,6 +2489,7 @@ export default function SchoolProfilePage() {
                 </Link>
               </div>
             )}
+            {isStaff && <PastePlayersBox school={school} existing={schoolProspects} userId={user?.id} onSaved={() => setProspectsTick((t) => t + 1)} />}
             {schoolProspects.length ? (
               schoolProspects.map((p) => {
                 const have = [p.athlete_email && "email", p.athlete_cell && "cell", (p.x_url || p.x_profile) && "X", p.hudl_url && "Hudl"].filter(Boolean);
