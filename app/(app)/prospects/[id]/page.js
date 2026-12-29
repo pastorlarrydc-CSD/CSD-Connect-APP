@@ -88,7 +88,7 @@ export default function ProspectDetailPage() {
   const [outcomeError, setOutcomeError] = useState("");
 
   const [editingLinks, setEditingLinks] = useState(false);
-  const [linksForm, setLinksForm] = useState({ hudl_url: "", x_url: "", level_of_play: "", grad_year: "", gpa: "", position: "", height: "", weight: "" });
+  const [linksForm, setLinksForm] = useState({ hudl_url: "", highlight_url: "", x_url: "", level_of_play: "", grad_year: "", gpa: "", position: "", height: "", weight: "" });
   const [linksSaving, setLinksSaving] = useState(false);
   const [linksError, setLinksError] = useState("");
 
@@ -480,6 +480,7 @@ export default function ProspectDetailPage() {
   function startEditLinks() {
     setLinksForm({
       hudl_url: prospect.hudl_url || "",
+      highlight_url: prospect.highlight_url || "",
       x_url: prospect.x_url || "",
       level_of_play: prospect.level_of_play || "",
       grad_year: prospect.grad_year ?? "",
@@ -510,6 +511,7 @@ export default function ProspectDetailPage() {
       .from("prospects")
       .update({
         hudl_url: linksForm.hudl_url.trim() || null,
+        highlight_url: String(linksForm.highlight_url).trim() || null,
         x_url: linksForm.x_url.trim() || null,
         level_of_play: linksForm.level_of_play || null,
         grad_year: gradYear,
@@ -581,6 +583,7 @@ export default function ProspectDetailPage() {
     ["athlete_email", "Athlete email", "text"],
     ["athlete_cell", "Athlete cell", "text"],
     ["hudl_url", "Hudl link", "text"],
+    ["highlight_url", "Highlight video link", "text"],
     ["x_profile", "X handle", "text"],
   ];
   const [pasteText, setPasteText] = useState("");
@@ -772,6 +775,16 @@ export default function ProspectDetailPage() {
                       "—"
                     )}
                   </div>
+                  <div className="k">Highlight video</div>
+                  <div className="v">
+                    {prospect.highlight_url ? (
+                      <a href={prospect.highlight_url} target="_blank" rel="noopener noreferrer" style={{ wordBreak: "break-all" }}>
+                        {prospect.highlight_url}
+                      </a>
+                    ) : (
+                      "—"
+                    )}
+                  </div>
                   <div className="k">X (Twitter)</div>
                   <div className="v">
                     {prospect.x_url ? (
@@ -822,6 +835,10 @@ export default function ProspectDetailPage() {
                 <div className="form-field">
                   <label>Hudl URL</label>
                   <input value={linksForm.hudl_url} onChange={(e) => setLinksForm((f) => ({ ...f, hudl_url: e.target.value }))} placeholder="https://www.hudl.com/profile/…" />
+                </div>
+                <div className="form-field">
+                  <label>Highlight video link (QwikCut, YouTube, other)</label>
+                  <input value={linksForm.highlight_url} onChange={(e) => setLinksForm((f) => ({ ...f, highlight_url: e.target.value }))} placeholder="https://access.qwikcut.com/highlights/…" />
                 </div>
                 <div className="form-field">
                   <label>X (Twitter) URL</label>
