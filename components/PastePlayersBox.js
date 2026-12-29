@@ -9,8 +9,8 @@ import { parsePlayerPaste } from "@/lib/playerSheetParse";
 // are only ever filled in where the record is blank, never overwritten.
 
 const INT_FIELDS = ["grad_year", "bench_press_reps"];
-const NUM_FIELDS = ["gpa", "forty_yard_dash", "vertical_jump", "broad_jump", "shuttle_time", "squat_max"];
-const TEXT_FIELDS = ["position", "height", "weight", "athlete_email", "athlete_cell", "hudl_url", "highlight_url", "jersey_number"];
+const NUM_FIELDS = ["gpa", "forty_yard_dash", "vertical_jump", "broad_jump", "shuttle_time", "squat_max", "bench_max", "clean_max"];
+const TEXT_FIELDS = ["position", "height", "weight", "athlete_email", "athlete_cell", "hudl_url", "highlight_url", "jersey_number", "test_score"];
 
 function norm(s) {
   return String(s || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -56,9 +56,12 @@ const SHOW = [
   ["forty_yard_dash", "40"],
   ["vertical_jump", "Vert"],
   ["broad_jump", "Broad"],
-  ["bench_press_reps", "Bench"],
+  ["bench_press_reps", "Bench reps"],
+  ["bench_max", "Bench max"],
   ["shuttle_time", "Shuttle"],
   ["squat_max", "Squat"],
+  ["clean_max", "Clean"],
+  ["test_score", "Test"],
   ["athlete_cell", "Cell"],
   ["athlete_email", "Email"],
   ["hudl_url", "Hudl"],
