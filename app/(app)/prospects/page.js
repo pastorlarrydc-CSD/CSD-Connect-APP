@@ -334,6 +334,9 @@ export default function ProspectsPage() {
           <p>Submission portal for high-school coaches, and watchlist tools for college staff</p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
+          <Link href="/prospects/all" className="btn btn-sm">
+            All Prospects (filter)
+          </Link>
           <Link href="/prospects/compare" className="btn btn-sm">
             Compare Prospects
           </Link>
@@ -582,7 +585,12 @@ export default function ProspectsPage() {
           </div>
 
           <div className="card">
-            <h3>Recently Submitted Prospects ({prospects.length})</h3>
+            <h3>
+              Recently Submitted Prospects ({prospects.length})
+              <Link href="/prospects/all" style={{ float: "right", fontSize: 12.5, fontWeight: 600 }}>
+                See all prospects and filter →
+              </Link>
+            </h3>
             {prospects.length ? (
               prospects.map((p) => {
                 const canManage = canBulkAdd || p.submitted_by === user?.id;
