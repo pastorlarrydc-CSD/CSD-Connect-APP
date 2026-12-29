@@ -215,7 +215,7 @@ export default function SchoolProfilePage() {
     let alive = true;
     supabase
       .from("prospects")
-      .select("id,athlete_name,grad_year,position,height,weight,gpa,status,updated_at,athlete_email,athlete_cell,x_profile,x_url,hudl_url,forty_yard_dash,vertical_jump,broad_jump,bench_press_reps,shuttle_time,squat_max")
+      .select("id,athlete_name,grad_year,position,height,weight,gpa,status,updated_at,athlete_email,athlete_cell,x_profile,x_url,hudl_url,forty_yard_dash,vertical_jump,broad_jump,bench_press_reps,shuttle_time,squat_max,bench_max,clean_max,test_score,highlight_url,jersey_number")
       .eq("school_id", id)
       .order("grad_year", { ascending: true })
       .order("athlete_name", { ascending: true })
