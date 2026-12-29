@@ -103,7 +103,47 @@ async function readPptx(buf) {
   return parts.join("\n\n");
 }
 
-const AI_PROMPT = `This is a football recruiting sheet from a high school coach. Copy out every player listed, as a tab-separated table. The first row is the column headings, using only these names for columns that appear on the sheet: Name, Number, Class, Position, Height, Weight, GPA, 40, Vertical, Broad, Bench, Shuttle, Squat, Phone, Email, Highlight, X. Add a column only if the sheet has it. One player per row. Write every name as First Last: when the sheet has separate last-name and first-name columns, put the first name first, and keep Jr, Sr, II or III after the last name. Number is the jersey number. Highlight is the player's film link exactly as printed (Hudl, QwikCut, YouTube or any other); a link that wraps across several lines is one link, copied in full with no spaces. Copy only what is printed on the sheet: leave a cell empty when the sheet has nothing for it, and never guess or fill in missing facts. Write heights like 6'3". After the table, add one last line that starts with "Sheet info:" and lists, as printed, any head coach name, coach cell, coach email, team X or Twitter, Instagram, Facebook and school address shown on the sheet (leave the line out if the sheet shows none of these). Output only the table and that line, no other commentary, no markdown.`;
+const AI_PROMPT = `This is a football recruiting sheet from a high school coach. Copy out every player listed, as a tab-separated table. The first row is the column headings, using only these names for columns that appear on the sheet: Name, Number, Class, Position, Height, Weight, GPA, 40, Vertical, Broad, Bench, Shuttle, Squat, Phone, Email, Hudl, Highlight, X. Add a column only if the sheet has it. One player per row. Write every name as First Last: when the sheet has separate last-name and first-name columns, put the first name first, and keep Jr, Sr, II or III after the last name. Number is the jersey number. Hudl is the player's hudl.com link exactly as printed (use the hudl.com/profile link when there is one, otherwise the first hudl.com video link). Highlight is any other film link exactly as printed (QwikCut, YouTube or any other). A link that wraps across several lines is one link, copied in full with no spaces. Copy only what is printed on the sheet: leave a cell empty when the sheet has nothing for it, and never guess or fill in missing facts. Write heights like 6'3". After the table, add one last line that starts with "Sheet info:" and lists, as printed, any head coach name, coach cell, coach email, team X or Twitter, Instagram, Facebook and school address shown on the sheet (leave the line out if the sheet shows none of these). Output only the table and that line, no other commentary, no markdown.`;
+
+// Some coaches write the sheet as plain lines instead of a table: "Name- 6'0" 210lb- Position- a sentence about the player",
+// then a line with GPA and cell, then film links, with "CLASS OF 2027" headings above groups of players. Word, PowerPoint and
+// text files like that are put into the same table form by the AI. It only copies what is printed.
+const TEXT_PROMPT_EXTRA = ` The sheet below is plain text, not a table: each player starts with the player's name, followed by facts about the player (height, weight, position and a short description), and the lines after it (until the next player's name) belong to that same player, such as GPA, cell phone and film links. A heading such as "Class of 2027" applies to every player under it until the next heading, so put that year in the Class column for each of them. Do not copy the descriptive sentences. Lines at the top that give a head coach's name, cell, email or phone are not players: put them in the final "Sheet info:" line.`;
+
+async function structureTextWithAi(apiKey, text) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({
+        model: MODEL,
+        max_tokens: 8000,
+        messages: [{ role: "user", content: [{ type: "text", text: `${AI_PROMPT}${TEXT_PROMPT_EXTRA}\n\nSHEET TEXT:\n${text}` }] }],
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      console.error("Anthropic API error (read-player-file text)", res.status, detail);
+      throw new Error("The AI reader returned an error. Please try again in a moment.");
+    }
+    const json = await res.json();
+    const out = (json?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+    return { text: out.replace(/^```[a-z]*\n?/i, "").replace(/```\s*$/, "").trim(), cutOff: json?.stop_reason === "max_tokens" };
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("The AI reader took too long. Try a smaller file or fewer pages.");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// A table has several lines with tab-separated cells. Anything else is written as plain lines.
+function looksTabular(text) {
+  return text.split("\n").filter((l) => l.includes("\t")).length >= 3;
+}
 
 async function readWithAi(apiKey, buf, mediaType, isPdf) {
   const block = isPdf
@@ -115,7 +155,7 @@ async function readWithAi(apiKey, buf, mediaType, isPdf) {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: MODEL, max_tokens: 6000, messages: [{ role: "user", content: [block, { type: "text", text: AI_PROMPT }] }] }),
+      body: JSON.stringify({ model: MODEL, max_tokens: 8000, messages: [{ role: "user", content: [block, { type: "text", text: AI_PROMPT }] }] }),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -187,6 +227,17 @@ export async function POST(req) {
     }
 
     text = text.trim();
+    if (text && (ext === "docx" || ext === "pptx" || ext === "txt") && !looksTabular(text)) {
+      const apiKey = process.env.ANTHROPIC_API_KEY;
+      if (apiKey) {
+        const read = await structureTextWithAi(apiKey, text.slice(0, MAX_TEXT_CHARS));
+        if (read.text) {
+          text = read.text;
+          note = "This sheet was written as plain lines, so the AI put it into a table. It only copies what is printed, but check every player before adding.";
+          if (read.cutOff) note += " The sheet was long and the list may be cut off: count the players against the sheet.";
+        }
+      }
+    }
     if (!text) return NextResponse.json({ error: "No text was found in that file. If it is a scan, save it as a PDF or a picture and upload that." }, { status: 422 });
     if (text.length > MAX_TEXT_CHARS) text = text.slice(0, MAX_TEXT_CHARS);
     return NextResponse.json({ text, note });
