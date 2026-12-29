@@ -4,6 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
+import { parseSheetInfo } from "@/lib/prospectBio";
 
 function fmtPhone(v) {
   if (!v) return "";
@@ -101,6 +102,7 @@ export default function ProspectDetailPage() {
     broad_jump: "",
     bench_press_reps: "",
     shuttle_time: "",
+    squat_max: "",
   });
   const [measurablesSaving, setMeasurablesSaving] = useState(false);
   const [measurablesError, setMeasurablesError] = useState("");
@@ -533,6 +535,7 @@ export default function ProspectDetailPage() {
       broad_jump: prospect.broad_jump ?? "",
       bench_press_reps: prospect.bench_press_reps ?? "",
       shuttle_time: prospect.shuttle_time ?? "",
+      squat_max: prospect.squat_max ?? "",
     });
     setMeasurablesError("");
     setEditingMeasurables(true);
@@ -550,6 +553,7 @@ export default function ProspectDetailPage() {
         broad_jump: measurablesForm.broad_jump === "" ? null : parseFloat(measurablesForm.broad_jump),
         bench_press_reps: measurablesForm.bench_press_reps === "" ? null : parseInt(measurablesForm.bench_press_reps, 10),
         shuttle_time: measurablesForm.shuttle_time === "" ? null : parseFloat(measurablesForm.shuttle_time),
+        squat_max: measurablesForm.squat_max === "" ? null : parseFloat(measurablesForm.squat_max),
       })
       .eq("id", id);
     setMeasurablesSaving(false);
@@ -558,6 +562,75 @@ export default function ProspectDetailPage() {
       return;
     }
     setEditingMeasurables(false);
+    load();
+  }
+
+  // Paste box: read a sheet row, message or bio and add the chosen facts to this record.
+  const PASTE_FIELDS = [
+    ["grad_year", "Class of", "int"],
+    ["gpa", "GPA", "num"],
+    ["position", "Position", "text"],
+    ["height", "Height", "text"],
+    ["weight", "Weight", "text"],
+    ["forty_yard_dash", "40-Yard Dash (sec)", "num"],
+    ["vertical_jump", "Vertical Jump (in)", "num"],
+    ["broad_jump", "Broad Jump (in)", "num"],
+    ["bench_press_reps", "Bench Press (reps @225)", "int"],
+    ["shuttle_time", "Shuttle (sec)", "num"],
+    ["squat_max", "Squat (max, lbs)", "num"],
+    ["athlete_email", "Athlete email", "text"],
+    ["athlete_cell", "Athlete cell", "text"],
+    ["hudl_url", "Hudl link", "text"],
+    ["x_profile", "X handle", "text"],
+  ];
+  const [pasteText, setPasteText] = useState("");
+  const [pasteRows, setPasteRows] = useState(null);
+  const [pasteNotes, setPasteNotes] = useState([]);
+  const [pasteMsg, setPasteMsg] = useState("");
+  const [pasteSaving, setPasteSaving] = useState(false);
+
+  function readPaste() {
+    setPasteMsg("");
+    const out = parseSheetInfo(pasteText);
+    const rows = [];
+    let same = 0;
+    for (const [key, label, kind] of PASTE_FIELDS) {
+      const found = out.fields[key];
+      if (found === undefined || found === null || String(found).trim() === "") continue;
+      const cur = prospect[key];
+      const curBlank = cur === null || cur === undefined || String(cur).trim() === "";
+      const alike = !curBlank && (kind === "text" ? String(cur).trim().toLowerCase() === String(found).trim().toLowerCase() : parseFloat(cur) === parseFloat(found));
+      if (alike) {
+        same += 1;
+        continue;
+      }
+      rows.push({ key, label, kind, found: String(found), current: curBlank ? "" : String(cur), conflict: !curBlank, tick: curBlank });
+    }
+    const notes = [...(out.hints.notes || [])];
+    if (out.hints.hudl_truncated) notes.push("The Hudl link in the paste looks cut off, so it was not read. Paste the full link.");
+    if (same) notes.push(`${same} item${same === 1 ? "" : "s"} already match${same === 1 ? "es" : ""} what is on file.`);
+    setPasteNotes(notes);
+    setPasteRows(rows);
+  }
+
+  async function applyPaste() {
+    const chosen = pasteRows.filter((r) => r.tick);
+    if (!chosen.length) return;
+    setPasteSaving(true);
+    setPasteMsg("");
+    const patch = {};
+    for (const r of chosen) {
+      patch[r.key] = r.kind === "int" ? parseInt(r.found, 10) : r.kind === "num" ? parseFloat(r.found) : r.found;
+    }
+    const { error } = await supabase.from("prospects").update(patch).eq("id", id);
+    setPasteSaving(false);
+    if (error) {
+      setPasteMsg(`Could not save: ${error.message}`);
+      return;
+    }
+    setPasteMsg(`Added ${chosen.length} item${chosen.length === 1 ? "" : "s"} to this record.`);
+    setPasteRows(null);
+    setPasteText("");
     load();
   }
 
@@ -798,6 +871,10 @@ export default function ProspectDetailPage() {
                     <label>Shuttle (sec)</label>
                     <input value={measurablesForm.shuttle_time} onChange={(e) => setMeasurablesForm((f) => ({ ...f, shuttle_time: e.target.value }))} placeholder="4.25" />
                   </div>
+                  <div className="form-field">
+                    <label>Squat (max, lbs)</label>
+                    <input value={measurablesForm.squat_max} onChange={(e) => setMeasurablesForm((f) => ({ ...f, squat_max: e.target.value }))} placeholder="315" />
+                  </div>
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
                   <button className="btn btn-sm btn-primary" disabled={measurablesSaving}>
@@ -820,9 +897,85 @@ export default function ProspectDetailPage() {
                 <div className="v">{prospect.bench_press_reps != null ? `${prospect.bench_press_reps} reps @225` : <span className="empty-state">not on file</span>}</div>
                 <div className="k">Shuttle</div>
                 <div className="v">{prospect.shuttle_time != null ? `${prospect.shuttle_time}s` : <span className="empty-state">not on file</span>}</div>
+                <div className="k">Squat (max)</div>
+                <div className="v">{prospect.squat_max != null ? `${prospect.squat_max} lbs` : <span className="empty-state">not on file</span>}</div>
               </div>
             )}
           </div>
+
+          {canManageIntake && (
+            <div className="card" style={{ marginBottom: 14 }}>
+              <h3 style={{ marginTop: 0 }}>Paste info from a sheet or bio</h3>
+              <p style={{ fontSize: 12.5, color: "#697386", marginTop: -4 }}>
+                Paste a recruiting-sheet row, a message or an X bio, such as "GPA 2.3, 40: 4.7, vertical 31, bench 225x12, squat 315, 6'3 185, WR, 2028, cell 407-555-1234". You choose what gets added; nothing saves until you click Add.
+              </p>
+              {pasteMsg && <div className="notice" style={{ marginBottom: 10 }}>{pasteMsg}</div>}
+              <textarea
+                value={pasteText}
+                onChange={(e) => {
+                  setPasteText(e.target.value);
+                  setPasteRows(null);
+                }}
+                rows={4}
+                placeholder="Paste here…"
+                style={{ width: "100%", border: "1px solid #dde1e7", borderRadius: 7, padding: "8px 10px", fontFamily: "inherit", fontSize: 13 }}
+              />
+              <div style={{ marginTop: 8 }}>
+                <button type="button" className="btn btn-sm btn-primary" onClick={readPaste} disabled={!pasteText.trim()}>
+                  Read it
+                </button>
+              </div>
+              {pasteRows && (
+                <div style={{ marginTop: 12 }}>
+                  {pasteRows.length ? (
+                    <table style={{ width: "100%", fontSize: 13, borderCollapse: "collapse" }}>
+                      <thead>
+                        <tr style={{ textAlign: "left", color: "#697386" }}>
+                          <th style={{ padding: "4px 6px" }}>Add</th>
+                          <th style={{ padding: "4px 6px" }}>Item</th>
+                          <th style={{ padding: "4px 6px" }}>On file now</th>
+                          <th style={{ padding: "4px 6px" }}>From the paste</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pasteRows.map((r, i) => (
+                          <tr key={r.key} style={{ borderTop: "1px solid #eef0f3" }}>
+                            <td style={{ padding: "5px 6px" }}>
+                              <input
+                                type="checkbox"
+                                checked={r.tick}
+                                onChange={(e) => setPasteRows((rows) => rows.map((x, j) => (j === i ? { ...x, tick: e.target.checked } : x)))}
+                              />
+                            </td>
+                            <td style={{ padding: "5px 6px" }}>{r.label}</td>
+                            <td style={{ padding: "5px 6px", color: r.conflict ? "#b45309" : "#697386" }}>{r.current || "blank"}</td>
+                            <td style={{ padding: "5px 6px", fontWeight: 600, wordBreak: "break-all" }}>
+                              {r.found}
+                              {r.conflict ? <span style={{ color: "#b45309", fontWeight: 400 }}> (differs; tick to replace)</span> : null}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <div className="empty-state">Nothing new was found in that paste.</div>
+                  )}
+                  {pasteNotes.map((n) => (
+                    <div key={n} style={{ fontSize: 12, color: "#697386", marginTop: 6 }}>
+                      {n}
+                    </div>
+                  ))}
+                  {pasteRows.length > 0 && (
+                    <div style={{ marginTop: 10 }}>
+                      <button type="button" className="btn btn-sm btn-primary" onClick={applyPaste} disabled={pasteSaving || !pasteRows.some((r) => r.tick)}>
+                        {pasteSaving ? "Saving…" : `Add ${pasteRows.filter((r) => r.tick).length} selected`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
