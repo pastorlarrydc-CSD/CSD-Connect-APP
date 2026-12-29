@@ -2475,7 +2475,12 @@ export default function SchoolProfilePage() {
           </div>
 
           <div className="card" style={{ marginBottom: 14 }}>
-            <h3>Prospects at this school ({schoolProspects.length})</h3>
+            <h3>
+              Prospects at this school ({schoolProspects.length})
+              <Link href={`/prospects/all?school=${school.id}`} style={{ float: "right", fontSize: 12.5, fontWeight: 600 }}>
+                Filter, sort and download →
+              </Link>
+            </h3>
             {isStaff && (
               <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
                 <Link className="btn btn-sm" href={`/prospects/paste-bio?school=${school.id}`}>
