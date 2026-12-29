@@ -10,7 +10,7 @@ import { parsePlayerPaste } from "@/lib/playerSheetParse";
 
 const INT_FIELDS = ["grad_year", "bench_press_reps"];
 const NUM_FIELDS = ["gpa", "forty_yard_dash", "vertical_jump", "broad_jump", "shuttle_time", "squat_max"];
-const TEXT_FIELDS = ["position", "height", "weight", "athlete_email", "athlete_cell", "hudl_url"];
+const TEXT_FIELDS = ["position", "height", "weight", "athlete_email", "athlete_cell", "hudl_url", "highlight_url", "jersey_number"];
 
 function norm(s) {
   return String(s || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -47,6 +47,7 @@ function toValue(key, v) {
 }
 
 const SHOW = [
+  ["jersey_number", "#"],
   ["grad_year", "Class"],
   ["position", "Pos"],
   ["height", "Ht"],
@@ -61,6 +62,7 @@ const SHOW = [
   ["athlete_cell", "Cell"],
   ["athlete_email", "Email"],
   ["hudl_url", "Hudl"],
+  ["highlight_url", "Highlight"],
   ["x_profile", "X"],
 ];
 
@@ -70,6 +72,7 @@ export default function PastePlayersBox({ school, existing, userId, onSaved }) {
   const [text, setText] = useState("");
   const [rows, setRows] = useState(null);
   const [notes, setNotes] = useState([]);
+  const [sheetInfo, setSheetInfo] = useState([]);
   const [guardianOk, setGuardianOk] = useState(false);
   const today = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
   const [source, setSource] = useState(`Pasted sheet (${today})`);
@@ -114,6 +117,7 @@ export default function PastePlayersBox({ school, existing, userId, onSaved }) {
     setMsg("");
     const out = parsePlayerPaste(typeof overrideText === "string" ? overrideText : text);
     setNotes(out.notes);
+    setSheetInfo(out.sheetInfo || []);
     setRows(
       out.rows.map((r, i) => {
         const dup = findExisting(r.name, r.fields.grad_year, existing);
@@ -247,6 +251,15 @@ export default function PastePlayersBox({ school, existing, userId, onSaved }) {
               {n}
             </div>
           ))}
+          {sheetInfo.length > 0 && (
+            <div className="notice" style={{ marginBottom: 10, fontSize: 12.5 }}>
+              <strong>Also on the sheet (not added automatically):</strong>
+              {sheetInfo.map((l) => (
+                <div key={l}>{l}</div>
+              ))}
+              <div style={{ color: "#697386", marginTop: 4 }}>Compare this with the school record: coach contact details and team social links.</div>
+            </div>
+          )}
           {rows.length === 0 ? (
             <div className="empty-state">No players were found in that paste.</div>
           ) : (
@@ -263,7 +276,7 @@ export default function PastePlayersBox({ school, existing, userId, onSaved }) {
                   </thead>
                   <tbody>
                     {rows.map((r, i) => {
-                      const found = SHOW.filter(([k]) => !blank(r.fields[k])).map(([k, label]) => `${label} ${k === "hudl_url" ? "link" : r.fields[k]}`);
+                      const found = SHOW.filter(([k]) => !blank(r.fields[k])).map(([k, label]) => `${label} ${k === "hudl_url" || k === "highlight_url" ? "link" : r.fields[k]}`);
                       return (
                         <tr key={r.key} style={{ borderTop: "1px solid #eef0f3", verticalAlign: "top" }}>
                           <td style={{ padding: "6px" }}>
