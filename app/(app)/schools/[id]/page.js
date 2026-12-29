@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState, useCallback } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
@@ -204,6 +205,25 @@ export default function SchoolProfilePage() {
   const [contactForm, setContactForm] = useState({ contact_type: "Call", note: "", contact_date: new Date().toISOString().slice(0, 10) });
   const [noteText, setNoteText] = useState("");
   const [loading, setLoading] = useState(true);
+
+  // Prospects linked to this school (shown in the "Prospects at this school" card)
+  const [schoolProspects, setSchoolProspects] = useState([]);
+  useEffect(() => {
+    if (!id) return undefined;
+    let alive = true;
+    supabase
+      .from("prospects")
+      .select("id,athlete_name,grad_year,position,status,updated_at,athlete_email,athlete_cell,x_profile,x_url,hudl_url")
+      .eq("school_id", id)
+      .order("grad_year", { ascending: true })
+      .order("athlete_name", { ascending: true })
+      .then(({ data }) => {
+        if (alive) setSchoolProspects(data || []);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [id, supabase]);
 
   // Suggest-a-correction (existing flow, for anyone who isn't the verified owner)
   const [showCorrectionForm, setShowCorrectionForm] = useState(false);
@@ -2449,6 +2469,49 @@ export default function SchoolProfilePage() {
               ))
             ) : (
               <div className="empty-state">No contact logged yet.</div>
+            )}
+          </div>
+
+          <div className="card" style={{ marginBottom: 14 }}>
+            <h3>Prospects at this school ({schoolProspects.length})</h3>
+            {isStaff && (
+              <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+                <Link className="btn btn-sm" href={`/prospects/paste-bio?school=${school.id}`}>
+                  Add from X Bio
+                </Link>
+                <Link className="btn btn-sm" href={`/prospects/bulk-add?school=${school.id}`}>
+                  Upload prospect sheet (CSV)
+                </Link>
+                <Link className="btn btn-sm" href={`/prospects/paste-bio?school=${school.id}&manual=1`}>
+                  Add one player
+                </Link>
+              </div>
+            )}
+            {schoolProspects.length ? (
+              schoolProspects.map((p) => {
+                const have = [p.athlete_email && "email", p.athlete_cell && "cell", (p.x_url || p.x_profile) && "X", p.hudl_url && "Hudl"].filter(Boolean);
+                return (
+                  <div className="log-item" key={p.id}>
+                    <Link href={`/prospects/${p.id}`} style={{ textDecoration: "none", color: "inherit", display: "block" }}>
+                      <span className="when" style={p.status === "reviewed" || p.status === "contacted" ? { color: "#1e7a3d", fontWeight: 700 } : undefined}>
+                        {p.status === "reviewed" ? "✓ Reviewed" : p.status === "contacted" ? "Contacted" : "Submitted"}
+                      </span>
+                      <strong>{p.athlete_name}</strong> {p.grad_year ? `· Class of ${p.grad_year}` : ""} {p.position ? `· ${p.position}` : ""}
+                      <div style={{ fontSize: 11.5, color: "#697386", marginTop: 2 }}>
+                        {have.length ? `Has: ${have.join(", ")}` : "No contact info or links yet"}
+                        {p.updated_at ? (
+                          <span style={{ color: "#1e7a3d", fontWeight: 600 }}>
+                            {" "}
+                            · Updated {new Date(p.updated_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                          </span>
+                        ) : null}
+                      </div>
+                    </Link>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="empty-state">No prospects linked to this school yet.</div>
             )}
           </div>
 
