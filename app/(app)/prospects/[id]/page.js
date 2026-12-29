@@ -87,7 +87,7 @@ export default function ProspectDetailPage() {
   const [outcomeError, setOutcomeError] = useState("");
 
   const [editingLinks, setEditingLinks] = useState(false);
-  const [linksForm, setLinksForm] = useState({ hudl_url: "", x_url: "", level_of_play: "" });
+  const [linksForm, setLinksForm] = useState({ hudl_url: "", x_url: "", level_of_play: "", grad_year: "", gpa: "", position: "", height: "", weight: "" });
   const [linksSaving, setLinksSaving] = useState(false);
   const [linksError, setLinksError] = useState("");
 
@@ -476,7 +476,16 @@ export default function ProspectDetailPage() {
   }
 
   function startEditLinks() {
-    setLinksForm({ hudl_url: prospect.hudl_url || "", x_url: prospect.x_url || "", level_of_play: prospect.level_of_play || "" });
+    setLinksForm({
+      hudl_url: prospect.hudl_url || "",
+      x_url: prospect.x_url || "",
+      level_of_play: prospect.level_of_play || "",
+      grad_year: prospect.grad_year ?? "",
+      gpa: prospect.gpa ?? "",
+      position: prospect.position || "",
+      height: prospect.height || "",
+      weight: prospect.weight || "",
+    });
     setLinksError("");
     setEditingLinks(true);
   }
@@ -484,6 +493,16 @@ export default function ProspectDetailPage() {
   async function saveLinks(e) {
     e.preventDefault();
     setLinksError("");
+    const gradYear = String(linksForm.grad_year).trim() === "" ? null : parseInt(linksForm.grad_year, 10);
+    const gpa = String(linksForm.gpa).trim() === "" ? null : parseFloat(linksForm.gpa);
+    if (gradYear !== null && (!Number.isInteger(gradYear) || gradYear < 2020 || gradYear > 2040)) {
+      setLinksError("Class of should be a four-digit year, like 2028.");
+      return;
+    }
+    if (gpa !== null && (Number.isNaN(gpa) || gpa < 0 || gpa > 5)) {
+      setLinksError("GPA should be a number between 0 and 5, like 3.8.");
+      return;
+    }
     setLinksSaving(true);
     const { error } = await supabase
       .from("prospects")
@@ -491,6 +510,11 @@ export default function ProspectDetailPage() {
         hudl_url: linksForm.hudl_url.trim() || null,
         x_url: linksForm.x_url.trim() || null,
         level_of_play: linksForm.level_of_play || null,
+        grad_year: gradYear,
+        gpa,
+        position: String(linksForm.position).trim() || null,
+        height: String(linksForm.height).trim() || null,
+        weight: String(linksForm.weight).trim() || null,
       })
       .eq("id", id);
     setLinksSaving(false);
@@ -626,6 +650,8 @@ export default function ProspectDetailPage() {
               )}
             </div>
             <div className="kv" style={{ marginTop: 10 }}>
+              <div className="k">Class of</div>
+              <div className="v">{prospect.grad_year ?? "—"}</div>
               <div className="k">Height / Weight</div>
               <div className="v">{prospect.height || "—"} {prospect.weight ? `/ ${prospect.weight}` : ""}</div>
               <div className="k">GPA</div>
@@ -688,6 +714,26 @@ export default function ProspectDetailPage() {
             {editingLinks && (
               <form onSubmit={saveLinks} style={{ marginTop: 10, borderTop: "1px solid #eef0f3", paddingTop: 12 }}>
                 {linksError && <div className="notice danger" style={{ marginBottom: 10 }}>{linksError}</div>}
+                <div className="form-field">
+                  <label>Class of (graduation year)</label>
+                  <input value={linksForm.grad_year} onChange={(e) => setLinksForm((f) => ({ ...f, grad_year: e.target.value }))} placeholder="2028" inputMode="numeric" />
+                </div>
+                <div className="form-field">
+                  <label>GPA</label>
+                  <input value={linksForm.gpa} onChange={(e) => setLinksForm((f) => ({ ...f, gpa: e.target.value }))} placeholder="3.8" inputMode="decimal" />
+                </div>
+                <div className="form-field">
+                  <label>Position</label>
+                  <input value={linksForm.position} onChange={(e) => setLinksForm((f) => ({ ...f, position: e.target.value }))} placeholder="WR" />
+                </div>
+                <div className="form-field">
+                  <label>Height</label>
+                  <input value={linksForm.height} onChange={(e) => setLinksForm((f) => ({ ...f, height: e.target.value }))} placeholder={"6'3\""} />
+                </div>
+                <div className="form-field">
+                  <label>Weight</label>
+                  <input value={linksForm.weight} onChange={(e) => setLinksForm((f) => ({ ...f, weight: e.target.value }))} placeholder="185" />
+                </div>
                 <div className="form-field">
                   <label>Level of Play</label>
                   <select value={linksForm.level_of_play} onChange={(e) => setLinksForm((f) => ({ ...f, level_of_play: e.target.value }))}>
