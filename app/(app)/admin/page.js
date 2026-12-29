@@ -309,6 +309,9 @@ export default function AdminPage() {
               <Link href="/admin/bulk-hudl" className="btn btn-sm btn-primary" style={{ marginRight: 8 }}>
                 Bulk Hudl Discovery
               </Link>
+              <Link href="/admin/prospect-links" className="btn btn-sm btn-primary" style={{ marginRight: 8 }}>
+                Find Prospect Links
+              </Link>
               <Link href="/admin/needs-review" className="btn btn-sm btn-primary" style={{ marginRight: 8 }}>
                 Needs Review
               </Link>
