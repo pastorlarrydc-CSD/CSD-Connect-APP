@@ -103,6 +103,9 @@ export default function ProspectDetailPage() {
     bench_press_reps: "",
     shuttle_time: "",
     squat_max: "",
+    bench_max: "",
+    clean_max: "",
+    test_score: "",
   });
   const [measurablesSaving, setMeasurablesSaving] = useState(false);
   const [measurablesError, setMeasurablesError] = useState("");
@@ -538,6 +541,9 @@ export default function ProspectDetailPage() {
       bench_press_reps: prospect.bench_press_reps ?? "",
       shuttle_time: prospect.shuttle_time ?? "",
       squat_max: prospect.squat_max ?? "",
+      bench_max: prospect.bench_max ?? "",
+      clean_max: prospect.clean_max ?? "",
+      test_score: prospect.test_score ?? "",
     });
     setMeasurablesError("");
     setEditingMeasurables(true);
@@ -556,6 +562,9 @@ export default function ProspectDetailPage() {
         bench_press_reps: measurablesForm.bench_press_reps === "" ? null : parseInt(measurablesForm.bench_press_reps, 10),
         shuttle_time: measurablesForm.shuttle_time === "" ? null : parseFloat(measurablesForm.shuttle_time),
         squat_max: measurablesForm.squat_max === "" ? null : parseFloat(measurablesForm.squat_max),
+        bench_max: measurablesForm.bench_max === "" ? null : parseFloat(measurablesForm.bench_max),
+        clean_max: measurablesForm.clean_max === "" ? null : parseFloat(measurablesForm.clean_max),
+        test_score: measurablesForm.test_score.trim() === "" ? null : measurablesForm.test_score.trim(),
       })
       .eq("id", id);
     setMeasurablesSaving(false);
@@ -580,6 +589,9 @@ export default function ProspectDetailPage() {
     ["bench_press_reps", "Bench Press (reps @225)", "int"],
     ["shuttle_time", "Shuttle (sec)", "num"],
     ["squat_max", "Squat (max, lbs)", "num"],
+    ["bench_max", "Bench (max, lbs)", "num"],
+    ["clean_max", "Clean (max, lbs)", "num"],
+    ["test_score", "Test score (SAT/ACT/PSAT)", "text"],
     ["athlete_email", "Athlete email", "text"],
     ["athlete_cell", "Athlete cell", "text"],
     ["hudl_url", "Hudl link", "text"],
@@ -894,6 +906,18 @@ export default function ProspectDetailPage() {
                     <label>Squat (max, lbs)</label>
                     <input value={measurablesForm.squat_max} onChange={(e) => setMeasurablesForm((f) => ({ ...f, squat_max: e.target.value }))} placeholder="315" />
                   </div>
+                  <div className="form-field">
+                    <label>Bench (max, lbs)</label>
+                    <input value={measurablesForm.bench_max} onChange={(e) => setMeasurablesForm((f) => ({ ...f, bench_max: e.target.value }))} placeholder="225" />
+                  </div>
+                  <div className="form-field">
+                    <label>Clean (max, lbs)</label>
+                    <input value={measurablesForm.clean_max} onChange={(e) => setMeasurablesForm((f) => ({ ...f, clean_max: e.target.value }))} placeholder="225" />
+                  </div>
+                  <div className="form-field">
+                    <label>Test score (SAT/ACT/PSAT)</label>
+                    <input value={measurablesForm.test_score} onChange={(e) => setMeasurablesForm((f) => ({ ...f, test_score: e.target.value }))} placeholder="SAT 1090" />
+                  </div>
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
                   <button className="btn btn-sm btn-primary" disabled={measurablesSaving}>
@@ -918,6 +942,12 @@ export default function ProspectDetailPage() {
                 <div className="v">{prospect.shuttle_time != null ? `${prospect.shuttle_time}s` : <span className="empty-state">not on file</span>}</div>
                 <div className="k">Squat (max)</div>
                 <div className="v">{prospect.squat_max != null ? `${prospect.squat_max} lbs` : <span className="empty-state">not on file</span>}</div>
+                <div className="k">Bench (max)</div>
+                <div className="v">{prospect.bench_max != null ? `${prospect.bench_max} lbs` : <span className="empty-state">not on file</span>}</div>
+                <div className="k">Clean (max)</div>
+                <div className="v">{prospect.clean_max != null ? `${prospect.clean_max} lbs` : <span className="empty-state">not on file</span>}</div>
+                <div className="k">Test score</div>
+                <div className="v">{prospect.test_score ? prospect.test_score : <span className="empty-state">not on file</span>}</div>
               </div>
             )}
           </div>
