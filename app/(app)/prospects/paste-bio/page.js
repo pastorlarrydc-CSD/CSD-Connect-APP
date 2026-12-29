@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
@@ -64,6 +64,36 @@ export default function PasteBioPage() {
   const canAdd = profile?.role === "verifier" || profile?.role === "sysadmin";
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
+  // Opened from a school's page (?school=ID): that school is chosen from the start. With &manual=1 the form opens empty,
+  // for typing one player in by hand.
+  const [lockedSchool, setLockedSchool] = useState(null);
+  useEffect(() => {
+    const qs = new URLSearchParams(window.location.search);
+    const sid = parseInt(qs.get("school") || "", 10);
+    if (!sid) return undefined;
+    let alive = true;
+    supabase
+      .from("schools")
+      .select("id,name,city,state")
+      .eq("id", sid)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!alive || !data) return;
+        setLockedSchool(data);
+        setSelectedSchool(data);
+        setSchoolQuery(`${data.name} — ${data.city}, ${data.state}`);
+        if (qs.get("manual") === "1") {
+          setForm({ ...EMPTY, state: data.state || "" });
+          setHints(null);
+          setRead(true);
+          setSource(`Added by hand (${today()})`);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [supabase]);
+
   function searchSchools(value, stateOverride) {
     setSchoolQuery(value);
     setSelectedSchool(null);
@@ -97,12 +127,18 @@ export default function PasteBioPage() {
     setForm({ ...EMPTY, ...out.fields });
     setHints(out.hints);
     setRead(true);
-    setSelectedSchool(null);
     setSource(`Public X bio (${today()})${out.hints.coach_tag ? `, HC tag @${out.hints.coach_tag}` : ""}`);
-    if (out.hints.school_guess) searchSchools(out.hints.school_guess, out.fields.state);
-    else {
-      setSchoolQuery("");
+    if (lockedSchool) {
+      setSelectedSchool(lockedSchool);
+      setSchoolQuery(`${lockedSchool.name} — ${lockedSchool.city}, ${lockedSchool.state}`);
       setSchoolResults([]);
+    } else {
+      setSelectedSchool(null);
+      if (out.hints.school_guess) searchSchools(out.hints.school_guess, out.fields.state);
+      else {
+        setSchoolQuery("");
+        setSchoolResults([]);
+      }
     }
   }
 
@@ -111,8 +147,8 @@ export default function PasteBioPage() {
     setForm(EMPTY);
     setHints(null);
     setRead(false);
-    setSelectedSchool(null);
-    setSchoolQuery("");
+    setSelectedSchool(lockedSchool || null);
+    setSchoolQuery(lockedSchool ? `${lockedSchool.name} — ${lockedSchool.city}, ${lockedSchool.state}` : "");
     setSchoolResults([]);
     setSource("");
     setGuardianOk(false);
@@ -322,6 +358,13 @@ export default function PasteBioPage() {
           <p>Copy the text of a player's public X profile and paste it here. Save it as a new prospect, or add it to a prospect who is already in the database. Nothing is saved until you check it and press the button.</p>
         </div>
       </div>
+
+      {lockedSchool && (
+        <div className="notice" style={{ marginBottom: 14 }}>
+          Adding to <strong>{lockedSchool.name}</strong> ({lockedSchool.city}, {lockedSchool.state}).{" "}
+          <Link href={`/schools/${lockedSchool.id}`}>Back to the school</Link>
+        </div>
+      )}
 
       {saved && (
         <div className="notice" style={{ marginBottom: 14 }}>
