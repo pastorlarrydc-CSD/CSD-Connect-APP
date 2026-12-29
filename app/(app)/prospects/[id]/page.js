@@ -725,6 +725,8 @@ export default function ProspectDetailPage() {
             <div className="kv" style={{ marginTop: 10 }}>
               <div className="k">Class of</div>
               <div className="v">{prospect.grad_year ?? "—"}</div>
+              <div className="k">Position</div>
+              <div className="v">{prospect.position || "—"}</div>
               <div className="k">Height / Weight</div>
               <div className="v">{prospect.height || "—"} {prospect.weight ? `/ ${prospect.weight}` : ""}</div>
               <div className="k">GPA</div>
