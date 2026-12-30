@@ -5,6 +5,7 @@ import Link from "next/link";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { parseSheetInfo } from "@/lib/prospectBio";
+import MeasureHistory from "@/components/MeasureHistory";
 
 function fmtPhone(v) {
   if (!v) return "";
@@ -951,6 +952,8 @@ export default function ProspectDetailPage() {
               </div>
             )}
           </div>
+
+          <MeasureHistory prospectId={prospect.id} measuresUpdatedAt={prospect.measures_updated_at} />
 
           {canManageIntake && (
             <div className="card" style={{ marginBottom: 14 }}>
