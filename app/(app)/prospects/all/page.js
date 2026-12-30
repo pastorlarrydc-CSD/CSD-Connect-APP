@@ -275,6 +275,11 @@ export default function AllProspectsPage() {
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
+          {canBulkAdd && (
+            <Link href="/prospects/refresh" className="btn btn-sm">
+              Refresh from spreadsheet
+            </Link>
+          )}
           <button className="btn btn-sm" onClick={downloadCsv} disabled={!filtered.length}>
             Download these {filtered.length} as CSV
           </button>
