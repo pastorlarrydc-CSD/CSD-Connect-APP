@@ -56,6 +56,7 @@ const hasHudl = (p) => Boolean((p.hudl_url || "").trim());
 const hasPhone = (p) => Boolean((p.athlete_cell || "").trim());
 const hasEmail = (p) => Boolean((p.athlete_email || "").trim());
 const hasHighlight = (p) => Boolean((p.highlight_url || "").trim());
+const hasForty = (p) => num(p.forty_yard_dash) !== null;
 
 const EMPTY_FILTERS = {
   name: "",
@@ -70,6 +71,8 @@ const EMPTY_FILTERS = {
   email: "",
   highlight: "",
   ai: "",
+  forty: "",
+  fortyMax: "",
   gpaMin: "",
   htMin: "",
   htMax: "",
@@ -135,7 +138,7 @@ export default function AllProspectsPage() {
         const { data, error: err } = await supabase
           .from("prospects")
           .select(
-            "id,athlete_name,grad_year,position,height,weight,gpa,athlete_email,athlete_cell,x_url,x_profile,hudl_url,highlight_url,city,state,status,created_at,updated_at,level_of_play,submitted_by,school_id,ai_summary,ai_sleeper_flag,ai_sleeper_reason,ai_evaluated_at,schools(id,name,city,state)"
+            "id,athlete_name,grad_year,position,height,weight,gpa,forty_yard_dash,athlete_email,athlete_cell,x_url,x_profile,hudl_url,highlight_url,city,state,status,created_at,updated_at,level_of_play,submitted_by,school_id,ai_summary,ai_sleeper_flag,ai_sleeper_reason,ai_evaluated_at,schools(id,name,city,state)"
           )
           .order("id", { ascending: true })
           .range(offset, offset + 999);
@@ -167,6 +170,7 @@ export default function AllProspectsPage() {
     const name = f.name.trim().toLowerCase();
     const school = f.school.trim().toLowerCase();
     const gpaMin = num(f.gpaMin);
+    const fortyMax = num(f.fortyMax);
     const htMin = heightInches(`${f.htMin}`.replace(/\s/g, "")) ?? null;
     const htMax = heightInches(`${f.htMax}`.replace(/\s/g, "")) ?? null;
     const wtMin = num(f.wtMin);
@@ -181,6 +185,11 @@ export default function AllProspectsPage() {
       if (f.group && !positionGroups(p.position).has(f.group)) return false;
       if (f.state && (p.state || p.schools?.state) !== f.state) return false;
       if (f.status && p.status !== f.status) return false;
+      if (!pres(f.forty, hasForty, p)) return false;
+      if (fortyMax !== null) {
+        const t = num(p.forty_yard_dash);
+        if (t === null || t > fortyMax) return false;
+      }
       if (f.ai === "has" && !p.ai_summary) return false;
       if (f.ai === "none" && p.ai_summary) return false;
       if (f.ai === "sleeper" && !p.ai_sleeper_flag) return false;
@@ -214,6 +223,7 @@ export default function AllProspectsPage() {
       newest: (a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")),
       gpa: (a, b) => (num(b.gpa) ?? -1) - (num(a.gpa) ?? -1),
       weight: (a, b) => (num(b.weight) ?? -1) - (num(a.weight) ?? -1),
+      forty: (a, b) => (num(a.forty_yard_dash) ?? 99) - (num(b.forty_yard_dash) ?? 99) || byName(a, b),
     }[sort];
     out = [...out].sort(cmp || byName);
     return out;
@@ -351,6 +361,7 @@ export default function AllProspectsPage() {
       Height: p.height || "",
       Weight: p.weight || "",
       GPA: p.gpa || "",
+      "40 Time": p.forty_yard_dash ?? "",
       School: p.schools?.name || "",
       City: p.city || p.schools?.city || "",
       State: p.state || p.schools?.state || "",
@@ -478,6 +489,11 @@ export default function AllProspectsPage() {
         <Presence label="Cell" value={f.phone} onChange={(v) => set("phone", v)} />
         <Presence label="Email" value={f.email} onChange={(v) => set("email", v)} />
         <Presence label="Highlights" value={f.highlight} onChange={(v) => set("highlight", v)} />
+        <Presence label="40 time" value={f.forty} onChange={(v) => set("forty", v)} />
+        <div className="field">
+          <label>40 time, at or under</label>
+          <input type="number" step="0.01" min="3" max="9" value={f.fortyMax} onChange={(e) => set("fortyMax", e.target.value)} style={{ minWidth: 70, width: 80 }} placeholder="4.70" />
+        </div>
         <div className="field">
           <label>AI scouting</label>
           <select value={f.ai} onChange={(e) => set("ai", e.target.value)} style={{ minWidth: 110 }}>
@@ -515,6 +531,7 @@ export default function AllProspectsPage() {
             <option value="newest">Newest added</option>
             <option value="gpa">GPA, high to low</option>
             <option value="weight">Weight, high to low</option>
+            <option value="forty">40 time, fastest first</option>
           </select>
         </div>
         <div className="field" style={{ justifyContent: "flex-end" }}>
@@ -605,6 +622,7 @@ export default function AllProspectsPage() {
               <th>Pos</th>
               <th>Ht / Wt</th>
               <th>GPA</th>
+              <th>40</th>
               <th>School</th>
               <th>Cell</th>
               <th>X</th>
@@ -616,11 +634,11 @@ export default function AllProspectsPage() {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={canBulkAdd ? 13 : 12} style={{ textAlign: "center", color: "#697386", padding: 20 }}>Loading prospects…</td>
+                <td colSpan={canBulkAdd ? 14 : 13} style={{ textAlign: "center", color: "#697386", padding: 20 }}>Loading prospects…</td>
               </tr>
             ) : !visible.length ? (
               <tr>
-                <td colSpan={canBulkAdd ? 13 : 12} style={{ textAlign: "center", color: "#697386", padding: 20 }}>No prospects match these filters.</td>
+                <td colSpan={canBulkAdd ? 14 : 13} style={{ textAlign: "center", color: "#697386", padding: 20 }}>No prospects match these filters.</td>
               </tr>
             ) : (
               visible.map((p) => {
@@ -651,6 +669,7 @@ export default function AllProspectsPage() {
                     <td>{p.position || "—"}</td>
                     <td>{[p.height, p.weight ? `${p.weight}` : ""].filter(Boolean).join(" / ") || "—"}</td>
                     <td>{p.gpa || "—"}</td>
+                    <td>{hasForty(p) ? Number(p.forty_yard_dash).toFixed(2) : <span style={{ color: "#b3bac6" }}>—</span>}</td>
                     <td>
                       {p.schools?.name ? <Link href={`/schools/${p.school_id}`}>{p.schools.name}</Link> : "—"}
                       <div style={{ fontSize: 11.5, color: "#697386" }}>
@@ -682,7 +701,7 @@ export default function AllProspectsPage() {
                   </tr>
                   {expanded === p.id && p.ai_summary && (
                     <tr>
-                      <td colSpan={canBulkAdd ? 13 : 12} style={{ background: "#f7f9fc", fontSize: 13 }}>
+                      <td colSpan={canBulkAdd ? 14 : 13} style={{ background: "#f7f9fc", fontSize: 13 }}>
                         <div style={{ fontSize: 11, color: "#9aa2b1", marginBottom: 2 }}>
                           AI-generated, not verified{p.ai_evaluated_at ? ` · ${new Date(p.ai_evaluated_at).toLocaleDateString("en-US")}` : ""}
                         </div>
