@@ -349,6 +349,11 @@ export default function ProspectsPage() {
             </Link>
           )}
           {canBulkAdd && (
+            <Link href="/prospects/refresh" className="btn btn-sm">
+              Refresh from spreadsheet
+            </Link>
+          )}
+          {canBulkAdd && (
             <Link href="/prospects/bulk-add" className="btn btn-sm btn-primary">
               Bulk Add Prospects (CSV)
             </Link>
