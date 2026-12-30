@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { Fragment, useEffect, useMemo, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import Papa from "papaparse";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -7,6 +7,9 @@ import { useAuth } from "@/lib/auth-context";
 
 const STATUS_LABEL = { submitted: "Submitted", reviewed: "Reviewed", contacted: "Contacted" };
 const PAGE = 200;
+const MAX_RUN = 150; // most players one AI scouting run will do
+const RUN_BATCH = 5; // players sent to the server at a time
+const EST_COST = 0.002; // rough dollars per player with the default small model
 
 // Position groups: a player listed "WR/DB" shows up under both WR and DB.
 const GROUPS = {
@@ -66,6 +69,7 @@ const EMPTY_FILTERS = {
   phone: "",
   email: "",
   highlight: "",
+  ai: "",
   gpaMin: "",
   htMin: "",
   htMax: "",
@@ -100,6 +104,15 @@ export default function AllProspectsPage() {
   const [sort, setSort] = useState("name");
   const [shown, setShown] = useState(PAGE);
 
+  // Bulk AI scouting
+  const [selected, setSelected] = useState(() => new Set());
+  const [expanded, setExpanded] = useState(null);
+  const [redo, setRedo] = useState(false);
+  const [plan, setPlan] = useState(null); // preview result: { eligible, thin, already, missing, chosen }
+  const [aiBusy, setAiBusy] = useState(false); // preview or run in progress
+  const [aiRun, setAiRun] = useState(null); // { total, done, skipped, failed, finished, stopped, errors }
+  const stopRef = useRef(false);
+
   const set = (k, v) => {
     setF((cur) => ({ ...cur, [k]: v }));
     setShown(PAGE);
@@ -122,7 +135,7 @@ export default function AllProspectsPage() {
         const { data, error: err } = await supabase
           .from("prospects")
           .select(
-            "id,athlete_name,grad_year,position,height,weight,gpa,athlete_email,athlete_cell,x_url,x_profile,hudl_url,highlight_url,city,state,status,created_at,updated_at,level_of_play,submitted_by,school_id,schools(id,name,city,state)"
+            "id,athlete_name,grad_year,position,height,weight,gpa,athlete_email,athlete_cell,x_url,x_profile,hudl_url,highlight_url,city,state,status,created_at,updated_at,level_of_play,submitted_by,school_id,ai_summary,ai_sleeper_flag,ai_sleeper_reason,ai_evaluated_at,schools(id,name,city,state)"
           )
           .order("id", { ascending: true })
           .range(offset, offset + 999);
@@ -168,6 +181,9 @@ export default function AllProspectsPage() {
       if (f.group && !positionGroups(p.position).has(f.group)) return false;
       if (f.state && (p.state || p.schools?.state) !== f.state) return false;
       if (f.status && p.status !== f.status) return false;
+      if (f.ai === "has" && !p.ai_summary) return false;
+      if (f.ai === "none" && p.ai_summary) return false;
+      if (f.ai === "sleeper" && !p.ai_sleeper_flag) return false;
       if (!pres(f.hudl, hasHudl, p) || !pres(f.x, hasX, p) || !pres(f.phone, hasPhone, p)) return false;
       if (!pres(f.email, hasEmail, p) || !pres(f.highlight, hasHighlight, p)) return false;
       if (gpaMin !== null) {
@@ -223,6 +239,110 @@ export default function AllProspectsPage() {
     }
   }
 
+  function toggleSel(id) {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setPlan(null);
+  }
+
+  function selectAllFiltered() {
+    setSelected(new Set(filtered.map((p) => p.id)));
+    setPlan(null);
+  }
+
+  function clearSel() {
+    setSelected(new Set());
+    setPlan(null);
+    setAiRun(null);
+  }
+
+  async function authHeader() {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    return { "content-type": "application/json", Authorization: `Bearer ${session?.access_token}` };
+  }
+
+  // Step 1: free check of what a run would do. Nothing is sent to the AI and nothing is saved.
+  async function previewAi() {
+    setError("");
+    setAiRun(null);
+    setAiBusy(true);
+    try {
+      const ids = [...selected];
+      const res = await fetch("/api/prospects/ai-evaluate-bulk", {
+        method: "POST",
+        headers: await authHeader(),
+        body: JSON.stringify({ mode: "preview", ids, redo }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Could not check the selected players.");
+      setPlan({ ...json, chosen: ids.length });
+    } catch (e) {
+      setError(e.message || "Could not check the selected players.");
+    }
+    setAiBusy(false);
+  }
+
+  // Step 2: scout the eligible players a few at a time so progress shows and Stop works.
+  async function runAi() {
+    if (!plan) return;
+    const todo = plan.eligible.slice(0, MAX_RUN);
+    stopRef.current = false;
+    setAiBusy(true);
+    setError("");
+    const state = { total: todo.length, done: 0, skipped: 0, failed: 0, finished: false, stopped: false, errors: [] };
+    setAiRun({ ...state });
+    try {
+      for (let i = 0; i < todo.length; i += RUN_BATCH) {
+        if (stopRef.current) {
+          state.stopped = true;
+          break;
+        }
+        const batch = todo.slice(i, i + RUN_BATCH);
+        const res = await fetch("/api/prospects/ai-evaluate-bulk", {
+          method: "POST",
+          headers: await authHeader(),
+          body: JSON.stringify({ mode: "run", ids: batch, redo }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || "The run stopped because of an error.");
+        const byId = new Map();
+        for (const r of json.results || []) {
+          if (r.status === "done") {
+            state.done += 1;
+            byId.set(r.id, r);
+          } else if (r.status === "error") {
+            state.failed += 1;
+            state.errors.push(`#${r.id}: ${r.error}`);
+          } else state.skipped += 1;
+        }
+        if (byId.size) {
+          setRows((cur) =>
+            cur.map((row) => {
+              const r = byId.get(row.id);
+              return r
+                ? { ...row, ai_summary: r.summary, ai_sleeper_flag: r.sleeper, ai_sleeper_reason: r.sleeper_reason, ai_evaluated_at: r.evaluated_at }
+                : row;
+            })
+          );
+        }
+        setAiRun({ ...state });
+      }
+    } catch (e) {
+      state.errors.push(e.message || "The run stopped because of an error.");
+      state.stopped = true;
+    }
+    state.finished = true;
+    setAiRun({ ...state });
+    setPlan(null);
+    setAiBusy(false);
+  }
+
   function downloadCsv() {
     const data = filtered.map((p) => ({
       Name: p.athlete_name || "",
@@ -241,6 +361,10 @@ export default function AllProspectsPage() {
       Highlights: p.highlight_url || "",
       Level: p.level_of_play || "",
       Status: STATUS_LABEL[p.status] || p.status || "",
+      "AI Scouting (not verified)": p.ai_summary || "",
+      "AI Sleeper": p.ai_summary ? (p.ai_sleeper_flag ? "Yes" : "No") : "",
+      "AI Sleeper Reason": p.ai_sleeper_reason || "",
+      "AI Date": p.ai_evaluated_at ? p.ai_evaluated_at.slice(0, 10) : "",
     }));
     const csv = Papa.unparse(data);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -355,6 +479,15 @@ export default function AllProspectsPage() {
         <Presence label="Email" value={f.email} onChange={(v) => set("email", v)} />
         <Presence label="Highlights" value={f.highlight} onChange={(v) => set("highlight", v)} />
         <div className="field">
+          <label>AI scouting</label>
+          <select value={f.ai} onChange={(e) => set("ai", e.target.value)} style={{ minWidth: 110 }}>
+            <option value="">Any</option>
+            <option value="sleeper">Sleepers only</option>
+            <option value="has">Has AI scouting</option>
+            <option value="none">No AI scouting yet</option>
+          </select>
+        </div>
+        <div className="field">
           <label>Min GPA</label>
           <input type="number" step="0.1" min="0" max="5" value={f.gpaMin} onChange={(e) => set("gpaMin", e.target.value)} style={{ minWidth: 70, width: 80 }} placeholder="3.0" />
         </div>
@@ -391,10 +524,81 @@ export default function AllProspectsPage() {
         </div>
       </div>
 
+      {canBulkAdd && (
+        <div className="card" style={{ marginBottom: 12, padding: 12 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <strong>AI scouting</strong>
+            <span style={{ fontSize: 13, color: "#697386" }}>
+              {selected.size} selected. Tick players below, or{" "}
+              <a
+                href="#"
+                onClick={(e) => {
+                  e.preventDefault();
+                  selectAllFiltered();
+                }}
+              >
+                select all {filtered.length} in this filtered list
+              </a>
+              .
+            </span>
+            <label style={{ fontSize: 13, display: "flex", gap: 4, alignItems: "center" }}>
+              <input type="checkbox" checked={redo} onChange={(e) => { setRedo(e.target.checked); setPlan(null); }} disabled={aiBusy} />
+              Also redo players that already have AI scouting
+            </label>
+            <button className="btn btn-sm" onClick={previewAi} disabled={!selected.size || aiBusy}>
+              Check what a run would do
+            </button>
+            <button className="btn btn-sm" onClick={clearSel} disabled={!selected.size || aiBusy}>
+              Clear selection
+            </button>
+          </div>
+          <p style={{ margin: "6px 0 0", fontSize: 12, color: "#697386" }}>
+            The AI only uses facts already in the database (size, GPA, measurables, lifts, offers, coach notes). It does not watch film or open Hudl or X, and it is never sent phone numbers or emails. Results are labeled "AI-generated, not verified."
+          </p>
+          {plan && !aiRun && (
+            <div className="notice info" style={{ marginTop: 10 }}>
+              <div>
+                Of {plan.chosen} selected: <strong>{plan.eligible.length}</strong> can be scouted, {plan.thin.length} skipped for too little information (they need a position plus two more facts), {plan.already.length} already have AI scouting
+                {plan.missing ? `, ${plan.missing} not found` : ""}.
+              </div>
+              {plan.eligible.length > 0 ? (
+                <div style={{ marginTop: 6 }}>
+                  {plan.eligible.length > MAX_RUN
+                    ? `One run does at most ${MAX_RUN} players, so this run will do the first ${MAX_RUN}; run it again for the rest. `
+                    : ""}
+                  Estimated cost: about ${(Math.min(plan.eligible.length, MAX_RUN) * EST_COST).toFixed(2)} for {Math.min(plan.eligible.length, MAX_RUN)} players.{" "}
+                  <button className="btn btn-sm" onClick={runAi} disabled={aiBusy}>
+                    Run AI scouting on {Math.min(plan.eligible.length, MAX_RUN)} players
+                  </button>
+                </div>
+              ) : (
+                <div style={{ marginTop: 6 }}>Nothing to run for this selection.</div>
+              )}
+            </div>
+          )}
+          {aiRun && (
+            <div className="notice info" style={{ marginTop: 10 }}>
+              {aiRun.finished
+                ? `${aiRun.stopped ? "Stopped" : "Finished"}: ${aiRun.done} scouted${aiRun.skipped ? `, ${aiRun.skipped} skipped` : ""}${aiRun.failed ? `, ${aiRun.failed} failed` : ""}. Open a row's AI Scouting to read it; use the AI scouting filter for Sleepers only.`
+                : `Scouting ${aiRun.done + aiRun.skipped + aiRun.failed} of ${aiRun.total}…`}{" "}
+              {!aiRun.finished && (
+                <button className="btn btn-sm" onClick={() => (stopRef.current = true)}>
+                  Stop after this batch
+                </button>
+              )}
+              {aiRun.errors.length > 0 && (
+                <div style={{ marginTop: 6, fontSize: 12 }}>{aiRun.errors.slice(0, 5).join(" · ")}</div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
+              {canBulkAdd && <th title="Pick players for AI scouting">AI</th>}
               <th>Reviewed</th>
               <th>Name</th>
               <th>Class</th>
@@ -405,23 +609,30 @@ export default function AllProspectsPage() {
               <th>Cell</th>
               <th>X</th>
               <th>Hudl</th>
+              <th>AI scouting</th>
               <th>Updated</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={11} style={{ textAlign: "center", color: "#697386", padding: 20 }}>Loading prospects…</td>
+                <td colSpan={canBulkAdd ? 13 : 12} style={{ textAlign: "center", color: "#697386", padding: 20 }}>Loading prospects…</td>
               </tr>
             ) : !visible.length ? (
               <tr>
-                <td colSpan={11} style={{ textAlign: "center", color: "#697386", padding: 20 }}>No prospects match these filters.</td>
+                <td colSpan={canBulkAdd ? 13 : 12} style={{ textAlign: "center", color: "#697386", padding: 20 }}>No prospects match these filters.</td>
               </tr>
             ) : (
               visible.map((p) => {
                 const canManage = canBulkAdd || p.submitted_by === user?.id;
                 return (
-                  <tr key={p.id} style={{ cursor: "default" }}>
+                  <Fragment key={p.id}>
+                  <tr style={{ cursor: "default" }}>
+                    {canBulkAdd && (
+                      <td>
+                        <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggleSel(p.id)} disabled={aiBusy} title="Select for AI scouting" />
+                      </td>
+                    )}
                     <td>
                       <input
                         type="checkbox"
@@ -449,10 +660,40 @@ export default function AllProspectsPage() {
                     <td>{p.athlete_cell || <span style={{ color: "#b3bac6" }}>—</span>}</td>
                     <td>{link(p.x_url || p.x_profile, "X")}</td>
                     <td>{link(p.hudl_url, "Hudl")}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      {p.ai_summary ? (
+                        <a
+                          href="#"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setExpanded(expanded === p.id ? null : p.id);
+                          }}
+                        >
+                          {p.ai_sleeper_flag ? "Sleeper · " : ""}
+                          {expanded === p.id ? "Hide" : "Read"}
+                        </a>
+                      ) : (
+                        <span style={{ color: "#b3bac6" }}>—</span>
+                      )}
+                    </td>
                     <td style={{ whiteSpace: "nowrap", fontSize: 12 }}>
                       {p.updated_at ? new Date(p.updated_at).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—"}
                     </td>
                   </tr>
+                  {expanded === p.id && p.ai_summary && (
+                    <tr>
+                      <td colSpan={canBulkAdd ? 13 : 12} style={{ background: "#f7f9fc", fontSize: 13 }}>
+                        <div style={{ fontSize: 11, color: "#9aa2b1", marginBottom: 2 }}>
+                          AI-generated, not verified{p.ai_evaluated_at ? ` · ${new Date(p.ai_evaluated_at).toLocaleDateString("en-US")}` : ""}
+                        </div>
+                        {p.ai_summary}
+                        {p.ai_sleeper_flag && p.ai_sleeper_reason && (
+                          <div style={{ marginTop: 4, color: "#697386" }}>Sleeper: {p.ai_sleeper_reason}</div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })
             )}
