@@ -4,7 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
-import { parseSheetInfo } from "@/lib/prospectBio";
+import { parseLabeledInfo } from "@/lib/prospectBio";
 import MeasureHistory from "@/components/MeasureHistory";
 
 function fmtPhone(v) {
@@ -582,6 +582,7 @@ export default function ProspectDetailPage() {
     ["grad_year", "Class of", "int"],
     ["gpa", "GPA", "num"],
     ["position", "Position", "text"],
+    ["jersey_number", "Jersey #", "text"],
     ["height", "Height", "text"],
     ["weight", "Weight", "text"],
     ["forty_yard_dash", "40-Yard Dash (sec)", "num"],
@@ -607,7 +608,7 @@ export default function ProspectDetailPage() {
 
   function readPaste() {
     setPasteMsg("");
-    const out = parseSheetInfo(pasteText);
+    const out = parseLabeledInfo(pasteText);
     const rows = [];
     let same = 0;
     for (const [key, label, kind] of PASTE_FIELDS) {
@@ -623,6 +624,14 @@ export default function ProspectDetailPage() {
       rows.push({ key, label, kind, found: String(found), current: curBlank ? "" : String(cur), conflict: !curBlank, tick: curBlank });
     }
     const notes = [...(out.hints.notes || [])];
+    // A name at the top of the paste that is not this player: nothing starts ticked, so a paste on the wrong page is easy to catch.
+    const letters = (v) => String(v || "").toLowerCase().replace(/[^a-z]/g, "");
+    const seen = String(out.hints.nameSeen || "").trim().split(/\s+/);
+    const mine = String(prospect.athlete_name || "").trim().split(/\s+/);
+    if (seen.length >= 2 && mine.length >= 2 && letters(seen[seen.length - 1]) !== letters(mine[mine.length - 1])) {
+      notes.unshift(`This paste is headed "${out.hints.nameSeen}", but this record is ${prospect.athlete_name}. Check that it belongs here; nothing is ticked.`);
+      for (const r of rows) r.tick = false;
+    }
     if (out.hints.hudl_truncated) notes.push("The Hudl link in the paste looks cut off, so it was not read. Paste the full link.");
     if (same) notes.push(`${same} item${same === 1 ? "" : "s"} already match${same === 1 ? "es" : ""} what is on file.`);
     setPasteNotes(notes);
@@ -638,12 +647,19 @@ export default function ProspectDetailPage() {
     for (const r of chosen) {
       patch[r.key] = r.kind === "int" ? parseInt(r.found, 10) : r.kind === "num" ? parseFloat(r.found) : r.found;
     }
+    // Numbers that can change as a player grows are dated, and the old value is kept in the player's measurement history.
+    const MEASURE_KEYS = ["height", "weight", "forty_yard_dash", "vertical_jump", "broad_jump", "shuttle_time", "bench_press_reps", "bench_max", "squat_max", "clean_max"];
+    const measureRows = chosen.filter((r) => MEASURE_KEYS.includes(r.key));
+    if (measureRows.length) patch.measures_updated_at = new Date().toISOString().slice(0, 10);
     const { error } = await supabase.from("prospects").update(patch).eq("id", id);
-    setPasteSaving(false);
     if (error) {
+      setPasteSaving(false);
       setPasteMsg(`Could not save: ${error.message}`);
       return;
     }
+    const history = measureRows.filter((r) => r.current !== "").map((r) => ({ prospect_id: prospect.id, field: r.key, old_value: r.current, new_value: r.found, source: "Pasted info on prospect page", changed_by: user?.id }));
+    if (history.length) await supabase.from("prospect_measure_history").insert(history);
+    setPasteSaving(false);
     setPasteMsg(`Added ${chosen.length} item${chosen.length === 1 ? "" : "s"} to this record.`);
     setPasteRows(null);
     setPasteText("");
@@ -957,9 +973,9 @@ export default function ProspectDetailPage() {
 
           {canManageIntake && (
             <div className="card" style={{ marginBottom: 14 }}>
-              <h3 style={{ marginTop: 0 }}>Paste info from a sheet or bio</h3>
+              <h3 style={{ marginTop: 0 }}>Paste info from a sheet, bio or message</h3>
               <p style={{ fontSize: 12.5, color: "#697386", marginTop: -4 }}>
-                Paste a recruiting-sheet row, a message or an X bio, such as "GPA 2.3, 40: 4.7, vertical 31, bench 225x12, squat 315, 6'3 185, WR, 2028, cell 407-555-1234". You choose what gets added; nothing saves until you click Add.
+                Paste a recruiting-sheet row, a message, an X bio or a "Label: value" list (Jersey #, Positions, Height &amp; Weight, 40, Shuttle, Bench, Squat), such as "GPA 2.3, 40: 4.7, vertical 31, bench 225x12, squat 315, 6'3 185, WR, 2028, cell 407-555-1234". You choose what gets added; nothing saves until you click Add.
               </p>
               {pasteMsg && <div className="notice" style={{ marginBottom: 10 }}>{pasteMsg}</div>}
               <textarea
