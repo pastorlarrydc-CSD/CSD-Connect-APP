@@ -286,6 +286,7 @@ export default function PasteBioPage() {
     if (busyRef.current) return;
     setError("");
     if (!form.athlete_name.trim()) return setError("Type the player's name first.");
+    if (!/\s/.test(form.athlete_name.trim()) && !confirm(`"${form.athlete_name.trim()}" is only one word. Save it without a last name?`)) return;
     busyRef.current = true;
     setSaving(true);
     try {
