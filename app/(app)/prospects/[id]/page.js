@@ -70,6 +70,11 @@ export default function ProspectDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
 
+  const [editingName, setEditingName] = useState(false);
+  const [nameValue, setNameValue] = useState("");
+  const [nameSaving, setNameSaving] = useState(false);
+  const [nameError, setNameError] = useState("");
+
   const [editingContact, setEditingContact] = useState(false);
   const [contactForm, setContactForm] = useState({
     athlete_email: "",
@@ -416,6 +421,36 @@ export default function ProspectDetailPage() {
     setRecruitingStatus(next);
   }
 
+  function startEditName() {
+    setNameValue(prospect.athlete_name || "");
+    setNameError("");
+    setEditingName(true);
+  }
+
+  async function saveName(e) {
+    e.preventDefault();
+    const clean = nameValue.replace(/\s+/g, " ").trim();
+    if (!clean) {
+      setNameError("The name can't be blank.");
+      return;
+    }
+    if (clean === (prospect.athlete_name || "").trim()) {
+      setEditingName(false);
+      return;
+    }
+    if (!/\s/.test(clean) && !confirm(`"${clean}" is only one word. Save it without a last name?`)) return;
+    setNameSaving(true);
+    setNameError("");
+    const { error } = await supabase.from("prospects").update({ athlete_name: clean, updated_at: new Date().toISOString(), updated_by: user?.id }).eq("id", id);
+    setNameSaving(false);
+    if (error) {
+      setNameError(error.message);
+      return;
+    }
+    setEditingName(false);
+    load();
+  }
+
   function startEditContact() {
     setContactForm({
       athlete_email: prospect.athlete_email || "",
@@ -723,7 +758,33 @@ export default function ProspectDetailPage() {
       </button>
       <div className="view-header">
         <div>
-          <h1>{prospect.athlete_name}</h1>
+          {editingName ? (
+            <form onSubmit={saveName} style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginBottom: 6 }}>
+              <input
+                value={nameValue}
+                onChange={(e) => setNameValue(e.target.value)}
+                autoFocus
+                placeholder="First Last"
+                style={{ fontSize: 20, fontWeight: 700, padding: "4px 8px", border: "1px solid #dde1e7", borderRadius: 7, minWidth: 260 }}
+              />
+              <button type="submit" className="btn btn-sm btn-primary" disabled={nameSaving}>
+                {nameSaving ? "Saving…" : "Save name"}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setEditingName(false)} disabled={nameSaving}>
+                Cancel
+              </button>
+              {nameError && <span style={{ color: "#b42318", fontSize: 13 }}>{nameError}</span>}
+            </form>
+          ) : (
+            <h1>
+              {prospect.athlete_name}
+              {canManageIntake && (
+                <button type="button" className="btn btn-sm" style={{ marginLeft: 10, verticalAlign: "middle" }} onClick={startEditName}>
+                  Edit name
+                </button>
+              )}
+            </h1>
+          )}
           <p>
             {prospect.grad_year ? `Class of ${prospect.grad_year}` : "Grad year not on file"}
             {prospect.position ? ` · ${prospect.position}` : ""}
