@@ -4,9 +4,9 @@ import Link from "next/link";
 import Papa from "papaparse";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
+import LevelPicker from "@/components/LevelPicker";
 
 const STATUS_LABEL = { submitted: "Submitted", reviewed: "Reviewed", contacted: "Contacted" };
-const LEVELS_OF_PLAY = ["", "FBS", "FCS", "D2", "D3", "NAIA", "JUCO", "Prep/Post-Grad"];
 
 const EMPTY_FORM = {
   athlete_name: "",
@@ -425,11 +425,7 @@ export default function ProspectsPage() {
               </div>
               <div className="form-field">
                 <label>Level of Play</label>
-                <select value={form.level_of_play} onChange={(e) => setForm((f) => ({ ...f, level_of_play: e.target.value }))}>
-                  {LEVELS_OF_PLAY.map((l) => (
-                    <option key={l} value={l}>{l || "Not specified"}</option>
-                  ))}
-                </select>
+                <LevelPicker value={form.level_of_play} onChange={(v) => setForm((f) => ({ ...f, level_of_play: v }))} />
               </div>
               <div className="form-field">
                 <label>Position</label>
