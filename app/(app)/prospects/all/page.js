@@ -4,6 +4,7 @@ import Link from "next/link";
 import Papa from "papaparse";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
+import { LEVEL_OPTIONS, hasLevel } from "@/lib/levelOfPlay";
 
 const STATUS_LABEL = { submitted: "Submitted", reviewed: "Reviewed", contacted: "Contacted" };
 const PAGE = 200;
@@ -65,6 +66,7 @@ const EMPTY_FILTERS = {
   school: "",
   year: "",
   group: "",
+  level: "",
   state: "",
   status: "",
   hudl: "",
@@ -255,6 +257,7 @@ export default function AllProspectsPage() {
       if (school && !String(p.schools?.name || "").toLowerCase().includes(school)) return false;
       if (f.year && String(p.grad_year) !== String(f.year)) return false;
       if (f.group && !positionGroups(p.position).has(f.group)) return false;
+      if (f.level && !hasLevel(p.level_of_play, f.level)) return false;
       if (f.state && (p.state || p.schools?.state) !== f.state) return false;
       if (f.status && p.status !== f.status) return false;
       if (!pres(f.forty, hasForty, p)) return false;
@@ -536,6 +539,17 @@ export default function AllProspectsPage() {
             <option value="">All</option>
             {Object.keys(GROUPS).map((g) => (
               <option key={g} value={g}>{g}</option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>Level of play</label>
+          <select value={f.level} onChange={(e) => set("level", e.target.value)} style={{ minWidth: 110 }}>
+            <option value="">All</option>
+            {LEVEL_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.value === "FBS" ? "FBS (all, including P4 and G5)" : o.value === "D1" ? "D1 (not specified)" : o.label}
+              </option>
             ))}
           </select>
         </div>
