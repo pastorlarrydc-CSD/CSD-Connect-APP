@@ -340,6 +340,11 @@ export default function ProspectsPage() {
           <Link href="/prospects/compare" className="btn btn-sm">
             Compare Prospects
           </Link>
+          {canBulkAdd && (
+            <Link href="/prospects/hudl-queue" className="btn btn-sm">
+              Hudl work queue
+            </Link>
+          )}
           <button className="btn btn-sm" onClick={exportProspects} disabled={exporting}>
             {exporting ? "Exporting…" : "Download Prospects CSV"}
           </button>
