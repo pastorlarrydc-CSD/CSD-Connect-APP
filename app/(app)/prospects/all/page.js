@@ -10,6 +10,8 @@ const PAGE = 200;
 const MAX_RUN = 150; // most players one AI scouting run will do
 const RUN_BATCH = 5; // players sent to the server at a time
 const EST_COST = 0.002; // rough dollars per player with the default small model
+const VIEW_KEY = "csd.allProspects.view.v1"; // the filters, sort and list length, remembered on this computer
+const SCROLL_KEY = "csd.allProspects.scroll.v1"; // where you were in the list, remembered for this browser tab
 
 // Position groups: a player listed "WR/DB" shows up under both WR and DB.
 const GROUPS = {
@@ -106,6 +108,8 @@ export default function AllProspectsPage() {
   const [schoolId, setSchoolId] = useState("");
   const [sort, setSort] = useState("name");
   const [shown, setShown] = useState(PAGE);
+  const [viewReady, setViewReady] = useState(false); // true once the saved filters have been put back
+  const scrollDone = useRef(false);
 
   // Bulk AI scouting
   const [selected, setSelected] = useState(() => new Set());
@@ -116,17 +120,85 @@ export default function AllProspectsPage() {
   const [aiRun, setAiRun] = useState(null); // { total, done, skipped, failed, finished, stopped, errors }
   const stopRef = useRef(false);
 
+  const forgetScroll = () => {
+    try {
+      window.sessionStorage.removeItem(SCROLL_KEY);
+    } catch (_) {}
+  };
+
   const set = (k, v) => {
     setF((cur) => ({ ...cur, [k]: v }));
     setShown(PAGE);
+    forgetScroll();
   };
 
-  // ?school=123 (from a school record) and ?year=2028 start the list already filtered.
+  // On the way in: a link from a school record (?school=123) or a class (?year=2028) starts a fresh, filtered list.
+  // Otherwise the filters, sort and list length you last used are put back exactly as you left them.
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    if (q.get("school")) setSchoolId(q.get("school"));
-    if (q.get("year")) setF((cur) => ({ ...cur, year: q.get("year") }));
+    if (q.get("school") || q.get("year")) {
+      if (q.get("school")) setSchoolId(q.get("school"));
+      if (q.get("year")) setF((cur) => ({ ...cur, year: q.get("year") }));
+      forgetScroll();
+    } else {
+      try {
+        const saved = JSON.parse(window.localStorage.getItem(VIEW_KEY) || "null");
+        if (saved && typeof saved === "object") {
+          if (saved.f && typeof saved.f === "object") {
+            const keep = {};
+            Object.keys(EMPTY_FILTERS).forEach((k) => {
+              if (typeof saved.f[k] === "string") keep[k] = saved.f[k];
+            });
+            setF({ ...EMPTY_FILTERS, ...keep });
+          }
+          if (typeof saved.sort === "string" && saved.sort) setSort(saved.sort);
+          if (saved.schoolId) setSchoolId(String(saved.schoolId));
+          if (Number(saved.shown) > PAGE) setShown(Math.min(Number(saved.shown), 20000));
+        }
+      } catch (_) {
+        // a bad or blocked saved copy just means the page starts with no filters
+      }
+    }
+    setViewReady(true);
   }, []);
+
+  // Save the view every time it changes.
+  useEffect(() => {
+    if (!viewReady) return;
+    try {
+      window.localStorage.setItem(VIEW_KEY, JSON.stringify({ f, sort, schoolId, shown }));
+    } catch (_) {}
+  }, [viewReady, f, sort, schoolId, shown]);
+
+  // Remember how far down the list you were, so coming back from a player's page lands you in the same place.
+  useEffect(() => {
+    let timer = null;
+    const save = () => {
+      try {
+        window.sessionStorage.setItem(SCROLL_KEY, String(Math.round(window.scrollY)));
+      } catch (_) {}
+    };
+    const onScroll = () => {
+      clearTimeout(timer);
+      timer = setTimeout(save, 150);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pagehide", save);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pagehide", save);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (loading || !viewReady || scrollDone.current) return;
+    scrollDone.current = true;
+    try {
+      const y = Number(window.sessionStorage.getItem(SCROLL_KEY) || 0);
+      if (y > 0) setTimeout(() => window.scrollTo(0, y), 60);
+    } catch (_) {}
+  }, [loading, viewReady, rows]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -235,6 +307,7 @@ export default function AllProspectsPage() {
     setF(EMPTY_FILTERS);
     setSchoolId("");
     setShown(PAGE);
+    forgetScroll();
     window.history.replaceState(null, "", "/prospects/all");
   }
 
@@ -523,7 +596,13 @@ export default function AllProspectsPage() {
         </div>
         <div className="field">
           <label>Sort by</label>
-          <select value={sort} onChange={(e) => setSort(e.target.value)}>
+          <select
+            value={sort}
+            onChange={(e) => {
+              setSort(e.target.value);
+              forgetScroll();
+            }}
+          >
             <option value="name">Name A to Z</option>
             <option value="year">Class year</option>
             <option value="school">School</option>
@@ -538,6 +617,7 @@ export default function AllProspectsPage() {
           <button className="btn btn-sm" onClick={clearAll} disabled={!anyFilter}>
             Clear filters
           </button>
+          <div className="sub" style={{ marginTop: 4 }}>Your filters are remembered on this computer.</div>
         </div>
       </div>
 
