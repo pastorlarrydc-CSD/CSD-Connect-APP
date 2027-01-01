@@ -6,6 +6,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { parseLabeledInfo } from "@/lib/prospectBio";
 import MeasureHistory from "@/components/MeasureHistory";
+import LevelPicker from "@/components/LevelPicker";
 
 function fmtPhone(v) {
   if (!v) return "";
@@ -14,7 +15,6 @@ function fmtPhone(v) {
 }
 
 const INTAKE_STATUSES = ["submitted", "reviewed", "contacted"];
-const LEVELS_OF_PLAY = ["", "FBS", "FCS", "D2", "D3", "NAIA", "JUCO", "Prep/Post-Grad"];
 
 // Per-college recruiting interest -- separate from the intake status above.
 // Intake status ("submitted/reviewed/contacted") tracks whether college
@@ -914,13 +914,7 @@ export default function ProspectDetailPage() {
                 </div>
                 <div className="form-field">
                   <label>Level of Play</label>
-                  <select value={linksForm.level_of_play} onChange={(e) => setLinksForm((f) => ({ ...f, level_of_play: e.target.value }))}>
-                    {LEVELS_OF_PLAY.map((l) => (
-                      <option key={l} value={l}>
-                        {l || "— Select —"}
-                      </option>
-                    ))}
-                  </select>
+                  <LevelPicker value={linksForm.level_of_play} onChange={(v) => setLinksForm((f) => ({ ...f, level_of_play: v }))} />
                 </div>
                 <div className="form-field">
                   <label>Hudl URL</label>
