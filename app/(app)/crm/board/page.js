@@ -3,9 +3,11 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/auth-context";
+import { LEVEL_OPTIONS, hasLevel } from "@/lib/levelOfPlay";
 
 const STATUS_LABEL = { submitted: "Submitted", reviewed: "Reviewed", contacted: "Contacted" };
-const LEVELS = ["FBS", "FCS", "D2", "D3", "NAIA", "JUCO", "Prep/Post-Grad"];
+const LEVELS = LEVEL_OPTIONS.map((o) => o.value);
+const LEVEL_LABEL = { ...Object.fromEntries(LEVEL_OPTIONS.map((o) => [o.value, o.label])), FBS: "FBS (all, including P4 and G5)", D1: "D1 (not specified)" };
 
 // This college's own recruiting-board status per prospect -- separate from
 // the shared intake `status` above. See prospect_recruiting_status table.
@@ -121,7 +123,7 @@ export default function RecruitingBoardPage() {
     return rows.filter((r) => {
       if (filters.gradYear && String(r.grad_year) !== filters.gradYear) return false;
       if (filters.position && r.position !== filters.position) return false;
-      if (filters.levelOfPlay && r.level_of_play !== filters.levelOfPlay) return false;
+      if (filters.levelOfPlay && !hasLevel(r.level_of_play, filters.levelOfPlay)) return false;
       if (filters.status && r.status !== filters.status) return false;
       if (filters.recruitingStatus) {
         const current = recruitingStatusById[r.id] || "";
@@ -261,7 +263,7 @@ export default function RecruitingBoardPage() {
             <select value={filters.levelOfPlay} onChange={(e) => updateFilter("levelOfPlay", e.target.value)}>
               <option value="">All</option>
               {LEVELS.map((l) => (
-                <option key={l} value={l}>{l}</option>
+                <option key={l} value={l}>{LEVEL_LABEL[l] || l}</option>
               ))}
             </select>
           </div>
